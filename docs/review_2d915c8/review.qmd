@@ -219,3 +219,28 @@ Bez P0 lista „co przejąć od SGH" z recenzji sol staje się dwustronna: oni m
 protokół opisany w raporcie, my mamy protokół opisany w kodzie. Obie strony mają
 dowody częsciowe. Różnica jest taka, że nasze defekty da się naprawić w kilka dni —
 ich dane BTC kończą się w marcu 2025 i to już zostanie.
+
+# Aktualizacja stanu po commitach do `4ef1004` (13.11.2026)
+
+Od czasu rewizji commita `2d915c8` zamknięto część wcześniejszych luk, a pogłębiona recenzja metodologiczno-kodowa ujawniła kolejne punkty wymagające interwencji przed domknięciem batcha 6 serii publicznych:
+
+## Co zostało domknięte od commita `2d915c8`
+
+1. **D3 i D4 (`economic.md` oraz MCS dla BTC baselines):** Zregenerowano `results/economic.md` i zapisano `results/economic.json` na wspólnym panelu. Wartości `turnover` dla $h=7$ (5,33 / 14,95 / 28,36) i $h=30$ (1,98 / 9,33 / 3,32) oraz `hit rate` są już spójne z `baselines.json`, a zbiór ufności modeli (MCS) wyeliminował XGBoost na $h=30$ ($p=0{,}006$).
+2. **Pierwsze pełne przebiegi programu SGH (P1):** Uruchomiono i zapisano wyniki dla stopy referencyjnej NBP tier I i II (`results/sgh_nbp_rate_tier1.json`, `results/sgh_nbp_rate_tier2.json`) oraz dla bitcoina tier I i II (`results/sgh_bitcoin_tier1.json`, `results/sgh_bitcoin_tier2.json`), w tym przebiegi GPU dla BiLSTM, LSTM, TFT, HellFormera oraz SVAR i RPP-NLP.
+3. **Rozszerzenie danych publicznych i bibliografii:** Pobrano pełną historię 6 serii publicznych (`EUR/PLN`, `USD/PLN`, `WIG20` od 1991 r. — 8 448 obserwacji, `Gold`, `Oil`, `Wheat`) oraz zweryfikowano bazę 105 pozycji bibliograficznych z DOI w `docs/review_2d915c8/references.bib`.
+
+## Nowo zdiagnozowane defekty techniczne i metodologiczne (B1–B6)
+
+1. **B1 (PILNE — mieszanie jednostek poziomu i log-zwrotu w konfiguracjach `*_ret_cpu`):**
+   W `experiments/sgh/tier1_wig20.py` (`ArchLevelForecaster._level_at`, `EventStudyLevelForecaster._predict_with`), `tier2_wig20.py`, `tier1_wheat.py`, `tier1_oil.py` oraz `tier2_gold.py` modele ekonometryczne ignorują `target_kind: log_return` i zwracają poziom indeksu ($\approx 2200$ pkt dla WIG20), ścieżki awaryjne dla `NaN` podstawiają `spot` zamiast `0.0`, a skrypty `run_sgh_*.py` liczą błąd RW jako `y_true - price`. Wyjaśnia to wprost anomalię `RMSE ~ 2201` i `skill_vs_rw ≈ -1.8e10` w `sgh_wig20_tier1_ret_cpu`.
+2. **B2 (Brak lewego kontekstu w `evaluation/walk_forward.py` — przyczyna `skill = 0,0000` dla sieci SGH):**
+   `run_walk_forward` (linia 171) przekazuje do `model.predict(X_te)` wyłącznie 30-wierszowy blok testowy. Dla modeli okienkowych o oknie `window > 30` (60/63 w `LSTM`, `TFT`, `HellFormer`, `BiLSTM`) funkcja `make_windows` zwraca pusty zbiór, a `predict()` zastępuje wszystkie prognozy ceną bieżącą `spot` (w `experiments/run_neural.py:208–211` lewy kontekst `ctx_start = max(0, te_start - window + 1)` jest przekazywany poprawnie).
+3. **B3 (Brak wyrazu wolnego w wielokrokowej iteracji BVAR w `experiments/sgh/tier2_nbp.py:79–88`):**
+   Funkcja `_ridge_var_forecast` dopasowuje `Ridge(fit_intercept=True)`, ale w pętli iteracyjnej `nxt[j] = float(np.dot(coefs[j], state))` pomija `ridge.intercept_` (w odróżnieniu od `tier2_gold.py:77`), powodując dryf prognoz stopy NBP ku zeru i anomalny wynik BVAR (`−1173%` do `−3791%`).
+4. **B4 (Brak wygładzania stopy $\rho\, i_{t-1}$ w regule Taylora w `tier1_nbp.py` oraz prognozowanie poziomu zamiast $\Delta i_{t+h}$ w `RPPNLPForecaster` w `tier2_nbp.py`).**
+5. **B5 (Trzykrotne przeliczenie tego samego ziarna `seed=42` w `results/full_seed{42,43,44}/neural.json` oraz fallback na 5 foldów w `experiments/run_neural.py:354` wskutek niezgodnej sygnatury `make_folds`).**
+6. **B6 (Nadal aktywne D1 i D2 z commita `2d915c8`):** `tests/test_evaluation_harness.py::test_calibrate_frame_cqr_on_quantile_synthetic` oraz `h=1` w wewnętrznym wywołaniu `dm_matrix` w `evaluation/mcs.py:71`.
+
+Pełna recenzja merytoryczna raportu SGH (w ujęciu recenzji artykułu naukowego), szczegółowy przegląd literatury w 15 klasach zadań oraz zaktualizowana mapa drogowa P0/P1/P2 zostały włączone do głównego dokumentu: `docs/review_2d915c8/review_bank.qmd` (`review_bank.docx`).
+
