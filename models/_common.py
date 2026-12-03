@@ -128,9 +128,12 @@ def train_loop(
     available and `cfg.use_amp` is set; otherwise trains in plain fp32
     on CPU.
     """
+    import os
     _dev = cfg.device
-    if _dev == "auto":
-        _dev = "cuda" if torch.cuda.is_available() else "cpu"
+    if os.environ.get("NO_MPS") == "1":
+        _dev = "cpu"
+    elif _dev == "auto":
+        _dev = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
     device = torch.device(_dev if (_dev != "cuda" or torch.cuda.is_available()) else "cpu")
     model.to(device)
 

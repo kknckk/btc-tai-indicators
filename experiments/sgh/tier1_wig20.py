@@ -29,9 +29,22 @@ def _level_mse(y_true: pd.Series, y_pred: np.ndarray) -> float:
     return float(np.mean((y_true.to_numpy()[m] - y_pred[m]) ** 2))
 
 
+def _is_log_return_target(y: pd.Series, X: pd.DataFrame, price_col: str | None = None) -> bool:
+    yv = y.dropna().to_numpy(dtype=float)
+    if not len(yv):
+        return False
+    if (yv < 0).any():
+        return True
+    if price_col and price_col in X.columns:
+        pv = X[price_col].dropna().to_numpy(dtype=float)
+        if len(pv) and np.nanmedian(np.abs(yv)) < 0.1 * np.nanmedian(np.abs(pv)):
+            return True
+    return bool(np.nanmax(np.abs(yv)) < 1.0)
+
+
 @dataclass
 class ArchLevelForecaster:
-    """GARCH / GJR / EGARCH mean forecast → h-day index level (returns ×100 in ``arch``)."""
+    """GARCH / GJR / EGARCH mean forecast → h-day index level or log-return (returns ×100 in ``arch``)."""
 
     vol_kind: VolKind
     returns: pd.Series
@@ -44,6 +57,7 @@ class ArchLevelForecaster:
     _lags: int = field(default=1, init=False)
     _dist: str = field(default="t", init=False)
     _params: pd.Series | None = field(default=None, init=False)
+    _is_log_return: bool = field(default=False, init=False)
 
     def _arch(self, series: pd.Series, lags: int, dist: str):
         scaled = series.astype(float) * 100.0
@@ -94,14 +108,16 @@ class ArchLevelForecaster:
     ) -> float:
         scaled = ret_upto.astype(float).dropna() * 100.0
         if len(scaled) < max(10, lags + 5):
-            return float(price)
+            return 0.0 if self._is_log_return else float(price)
         pos = len(scaled) - 1
         res = self._arch(scaled, lags, dist).fix(params)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             f = res.forecast(horizon=self.horizon, start=pos, reindex=False, method="analytic")
         mu_h = float(f.mean.iloc[-1].sum()) / 100.0
-        return float(price * np.exp(mu_h))
+        if not np.isfinite(mu_h):
+            return 0.0 if self._is_log_return else float(price)
+        return float(mu_h) if self._is_log_return else float(price * np.exp(mu_h))
 
     def _predict_slice(
         self,
@@ -110,17 +126,32 @@ class ArchLevelForecaster:
         lags: int,
         dist: str,
     ) -> np.ndarray:
-        out = np.full(len(X), np.nan, dtype=float)
-        for j, t in enumerate(X.index):
-            hist = self.returns.loc[:t].dropna()
-            price = float(X[self.price_col].loc[t])
-            try:
-                out[j] = self._level_at(price, hist, params, lags, dist)
-            except Exception:  # noqa: BLE001
-                out[j] = price
-        return out
+        del dist
+        if len(X) == 0:
+            return np.empty(0, dtype=float)
+        t_last = X.index[-1]
+        full_ret = self.returns.loc[:t_last].dropna().astype(float)
+        prices = X[self.price_col].astype(float).to_numpy()
+        fallback = np.zeros(len(X), dtype=float) if self._is_log_return else prices.copy()
+        if len(full_ret) < max(10, lags + 5):
+            return fallback
+        c = float(params.iloc[0])
+        phi = float(params.iloc[1]) if lags >= 1 and len(params) > 1 else 0.0
+        r_aligned = (full_ret * 100.0).reindex(X.index).ffill().fillna(0.0).to_numpy(dtype=float)
+        tot = np.zeros_like(r_aligned)
+        prev = r_aligned.copy()
+        for _ in range(self.horizon):
+            nxt = c + phi * prev
+            tot += nxt
+            prev = nxt
+        mu_arr = tot / 100.0
+        valid = np.isfinite(mu_arr)
+        if self._is_log_return:
+            return np.where(valid, mu_arr, 0.0)
+        return np.where(valid, prices * np.exp(mu_arr), prices)
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "ArchLevelForecaster":
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         ret = self.returns.reindex(X.index)
         n = len(X)
         tr_sl, va_sl = _split_train_val(n, self.val_frac)
@@ -163,7 +194,7 @@ class ArchLevelForecaster:
 
 @dataclass
 class EventStudyLevelForecaster:
-    """Large-move days: train average h-day forward log return; otherwise random-walk level."""
+    """Large-move days: train average h-day forward log return; otherwise random-walk level/return."""
 
     returns: pd.Series
     price_col: str
@@ -172,6 +203,7 @@ class EventStudyLevelForecaster:
     quantile_grid: tuple[float, ...] = (0.85, 0.90, 0.95)
     _thresh: float = field(default=0.02, init=False)
     _mu_event: float = field(default=0.0, init=False)
+    _is_log_return: bool = field(default=False, init=False)
 
     def _predict_with(
         self,
@@ -185,12 +217,13 @@ class EventStudyLevelForecaster:
             price = float(X[self.price_col].loc[t])
             r_t = float(ret_hist.loc[t]) if t in ret_hist.index else np.nan
             if np.isfinite(r_t) and abs(r_t) >= thresh:
-                out[j] = price * np.exp(mu_event)
+                out[j] = float(mu_event) if self._is_log_return else float(price * np.exp(mu_event))
             else:
-                out[j] = price
+                out[j] = 0.0 if self._is_log_return else price
         return out
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "EventStudyLevelForecaster":
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         ret = self.returns.reindex(X.index)
         price = X[self.price_col].astype(float)
         fwd_log = np.log(price.shift(-self.horizon) / price)

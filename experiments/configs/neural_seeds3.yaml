@@ -17,6 +17,16 @@ walk_forward:
   embargo_multiplier: 1
 
 models:
+  dlinear:
+    window: 96
+    kernel_size: 25
+    individual: false
+    lr: 0.001
+    batch_size: 64
+    max_epochs: 80
+    patience: 10
+    val_fraction: 0.15
+
   moderntcn:
     window: 60
     d_model: 128

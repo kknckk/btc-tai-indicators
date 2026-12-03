@@ -16,6 +16,10 @@ def build_oil_daily_panel(
 ) -> pd.DataFrame:
     s = ma.load_series(PRICE_COL, freq="D", refresh=refresh, use_cache_only=use_cache_only)
     panel = pd.DataFrame({PRICE_COL: s}).sort_index()
+    # Guard against the single negative WTI settlement on 2020-04-20 (-37.63 USD/bbl)
+    # so log-returns and rolling volatility remain real-valued and strictly causal.
+    p_pos = panel[PRICE_COL].where(panel[PRICE_COL] > 0.0).ffill()
+    panel[PRICE_COL] = p_pos
     panel["logret_1"] = np.log(panel[PRICE_COL]).diff()
     return panel.dropna(subset=[PRICE_COL])
 

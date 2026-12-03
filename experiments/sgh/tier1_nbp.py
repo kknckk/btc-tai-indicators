@@ -52,7 +52,7 @@ class TaylorRuleForecaster:
     phi_pi_grid: tuple[float, ...] = (0.5, 1.0, 1.5)
     phi_y_grid: tuple[float, ...] = (0.0, 0.25, 0.5)
     r_star_grid: tuple[float, ...] = (0.0, 0.5, 1.0)
-    blend_grid: tuple[float, ...] = (0.0, 0.5, 1.0)
+    blend_grid: tuple[float, ...] = (0.0, 0.1, 0.2, 0.3, 0.5, 1.0)
     _params: dict = field(default_factory=dict, init=False)
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> TaylorRuleForecaster:

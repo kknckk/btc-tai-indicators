@@ -74,17 +74,19 @@ def _ridge_var_forecast(endog: pd.DataFrame, p: int, horizon: int, alpha: float)
         Z, Y, vals = _stack_lags(endog, p)
         k = endog.shape[1]
         coefs = []
+        intercepts = []
         for j in range(k):
             yj = Y[:, j]
             ridge = Ridge(alpha=alpha, fit_intercept=True)
             ridge.fit(Z, yj)
             coefs.append(ridge.coef_)
+            intercepts.append(float(ridge.intercept_))
         state = vals[-p:].reshape(-1)
         path = vals.copy()
         for _ in range(max(1, horizon)):
             nxt = np.zeros(k)
             for j in range(k):
-                nxt[j] = float(np.dot(coefs[j], state))
+                nxt[j] = intercepts[j] + float(np.dot(coefs[j], state))
             path = np.vstack([path, nxt])
             state = path[-p:].reshape(-1)
         return float(path[-1, 0])
@@ -389,7 +391,7 @@ class GradientBoostingForecaster:
 @dataclass
 class RppNlpForecaster:
     val_frac: float = 0.2
-    alpha_grid: tuple[float, ...] = (0.1, 1.0, 10.0)
+    alpha_grid: tuple[float, ...] = (0.1, 1.0, 10.0, 100.0)
     max_features: int = 64
     _vectorizer: TfidfVectorizer | None = field(default=None, init=False)
     _model: Ridge | None = field(default=None, init=False)
@@ -408,6 +410,14 @@ class RppNlpForecaster:
             index=X.index,
         )
 
+    def _rate_anchor(self, X: pd.DataFrame) -> pd.Series:
+        if "rate_now" in X.columns:
+            base = X["rate_now"]
+            if "rate_l1" in X.columns:
+                base = base.fillna(X["rate_l1"])
+            return base.ffill().fillna(0.0)
+        return pd.Series(0.0, index=X.index)
+
     def fit(self, X: pd.DataFrame, y: pd.Series) -> RppNlpForecaster:
         texts = self._text_series(X)
         if texts.str.len().sum() < 5:
@@ -417,14 +427,17 @@ class RppNlpForecaster:
         (Xf, yf), (Xv, yv) = _split_train_val(X, y, self.val_frac)
         tf_train = texts.loc[Xf.index]
         tf_val = texts.loc[Xv.index]
+        anchor_f = self._rate_anchor(Xf)
+        anchor_v = self._rate_anchor(Xv).to_numpy()
+        dy_f = yf - anchor_f
         best_mse, best_alpha = float("inf"), self.alpha_grid[0]
         for alpha in self.alpha_grid:
             vec = TfidfVectorizer(max_features=self.max_features, min_df=1, ngram_range=(1, 2))
             Zf = vec.fit_transform(tf_train)
             Zv = vec.transform(tf_val)
             m = Ridge(alpha=alpha)
-            m.fit(Zf, yf)
-            pred = m.predict(Zv)
+            m.fit(Zf, dy_f)
+            pred = anchor_v + m.predict(Zv)
             mse = _level_mse(yv, pred)
             if mse < best_mse:
                 best_mse, best_alpha = mse, alpha
@@ -432,7 +445,7 @@ class RppNlpForecaster:
         self._vectorizer = TfidfVectorizer(max_features=self.max_features, min_df=1, ngram_range=(1, 2))
         Z = self._vectorizer.fit_transform(texts)
         self._model = Ridge(alpha=best_alpha)
-        self._model.fit(Z, y)
+        self._model.fit(Z, y - self._rate_anchor(X))
         self._fallback = None
         return self
 
@@ -441,7 +454,7 @@ class RppNlpForecaster:
             return self._fallback.predict(X)
         assert self._vectorizer is not None and self._model is not None
         Z = self._vectorizer.transform(self._text_series(X))
-        return self._model.predict(Z)
+        return self._rate_anchor(X).to_numpy() + self._model.predict(Z)
 
     def diagnostics(self) -> dict:
         if self._fallback is not None:

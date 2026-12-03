@@ -8,7 +8,7 @@ import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
 from sklearn.linear_model import Ridge
 
-from experiments.sgh.tier1_wig20 import _level_mse, _split_train_val
+from experiments.sgh.tier1_wig20 import _is_log_return_target, _level_mse, _split_train_val
 from experiments.sgh.wig20_panel import PRICE_COL
 
 
@@ -32,11 +32,13 @@ class FeatureRidgeForecaster:
     _model: Ridge | None = field(default=None, init=False)
     _cols: list[str] = field(default_factory=list, init=False)
     _alpha: float = field(default=1.0, init=False)
+    _is_log_return: bool = field(default=False, init=False)
 
     def _resolve_cols(self, X: pd.DataFrame) -> list[str]:
         return [c for c in self.feature_cols if c in X.columns]
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> FeatureRidgeForecaster:
+        self._is_log_return = _is_log_return_target(y, X, PRICE_COL)
         cols = self._resolve_cols(X)
         if not cols:
             cols = [f"{PRICE_COL}_l1"] if f"{PRICE_COL}_l1" in X.columns else [PRICE_COL]
@@ -57,7 +59,11 @@ class FeatureRidgeForecaster:
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         assert self._model is not None
-        fallback = X[PRICE_COL].astype(float).to_numpy()
+        fallback = (
+            np.zeros(len(X), dtype=float)
+            if self._is_log_return
+            else X[PRICE_COL].astype(float).to_numpy()
+        )
         pred = self._model.predict(X[self._cols].fillna(0.0))
         return np.where(np.isfinite(pred), pred, fallback)
 
@@ -74,6 +80,7 @@ class StochasticVolLevelForecaster:
     phi_grid: tuple[float, ...] = (0.85, 0.9, 0.95)
     _phi: float = field(default=0.9, init=False)
     _drift_scale: float = field(default=1.0, init=False)
+    _is_log_return: bool = field(default=False, init=False)
 
     def _log_rv(self, r: pd.Series) -> pd.Series:
         return np.log(r.astype(float) ** 2 + 1e-10)
@@ -81,7 +88,7 @@ class StochasticVolLevelForecaster:
     def _level_from_state(self, price: float, hist: pd.Series, phi: float, drift_scale: float) -> float:
         hist = hist.dropna()
         if len(hist) < 30:
-            return float(price)
+            return 0.0 if self._is_log_return else float(price)
         log_rv = self._log_rv(hist)
         mu = float(log_rv.mean())
         last = float(log_rv.iloc[-1])
@@ -89,7 +96,7 @@ class StochasticVolLevelForecaster:
         vol_fc = float(np.exp(0.5 * log_rv_fc))
         mom = float(hist.iloc[-21:].mean()) if len(hist) >= 21 else 0.0
         logret_fc = drift_scale * self.horizon * mom - 0.5 * vol_fc ** 2 * self.horizon
-        return float(price * np.exp(logret_fc))
+        return float(logret_fc) if self._is_log_return else float(price * np.exp(logret_fc))
 
     def _predict_slice(self, X: pd.DataFrame, phi: float, drift_scale: float) -> np.ndarray:
         out = np.full(len(X), np.nan, dtype=float)
@@ -100,6 +107,7 @@ class StochasticVolLevelForecaster:
         return out
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> StochasticVolLevelForecaster:
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         n = len(X)
         tr, va = _split_train_val(n, self.val_frac)
         X_va, y_va = X.iloc[va], y.iloc[va]

@@ -109,6 +109,35 @@ def make_folds(
     return folds
 
 
+def _model_window(model: object) -> int:
+    """Return lookback window length for pure sliding-window forecasters (1 if none)."""
+    if any(hasattr(model, a) for a in ("_sarima", "_arima", "_var", "_garch")):
+        return 1
+    w = getattr(model, "window", None)
+    if isinstance(w, (int, np.integer)) and int(w) > 1:
+        return int(w)
+    for sub_attr in ("_best", "_trainer", "_inner"):
+        sub = getattr(model, sub_attr, None)
+        if sub is not None:
+            sw = getattr(sub, "window", None)
+            if isinstance(sw, (int, np.integer)) and int(sw) > 1:
+                return int(sw)
+            sub_cfg = getattr(sub, "cfg", None)
+            sw = getattr(sub_cfg, "window", None)
+            if isinstance(sw, (int, np.integer)) and int(sw) > 1:
+                return int(sw)
+    cfg = getattr(model, "cfg", None)
+    if isinstance(cfg, dict):
+        cw = cfg.get("window")
+        if isinstance(cw, (int, np.integer)) and int(cw) > 1:
+            return int(cw)
+    else:
+        cw = getattr(cfg, "window", None)
+        if isinstance(cw, (int, np.integer)) and int(cw) > 1:
+            return int(cw)
+    return 1
+
+
 def run_walk_forward(
     panel: pd.DataFrame,
     h: int,
@@ -169,7 +198,14 @@ def run_walk_forward(
         model = model_factory()
         model.fit(X_tr, y_tr)
         X_te = X_all.iloc[te]
-        preds.append(pd.Series(np.asarray(model.predict(X_te), dtype=float), index=X_te.index))
+        w_ctx = _model_window(model)
+        if w_ctx > 1 and a > 0:
+            ctx_start = max(0, a - w_ctx + 1)
+            X_ctx = X_all.iloc[ctx_start:te_end]
+            raw_pred = np.asarray(model.predict(X_ctx), dtype=float)[-len(X_te):]
+        else:
+            raw_pred = np.asarray(model.predict(X_te), dtype=float)
+        preds.append(pd.Series(raw_pred, index=X_te.index))
         if hasattr(model, "predict_vol"):
             vols.append(pd.Series(np.asarray(model.predict_vol(X_te), dtype=float), index=X_te.index))
         info = {

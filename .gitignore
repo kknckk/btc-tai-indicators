@@ -28,3 +28,7 @@ Thumbs.db
 *.swp
 *.swo
 results/*.partial.json
+results/preds_sgh/
+results/preds_sgh_clean/
+results/ubu_ret_cpu_raw/
+results/sgh_part_*.json

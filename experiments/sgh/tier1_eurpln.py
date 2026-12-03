@@ -14,6 +14,7 @@ from sklearn.linear_model import Ridge
 from sklearn.preprocessing import StandardScaler
 from statsmodels.tsa.arima.model import ARIMA
 
+from experiments.sgh.tier1_wig20 import _is_log_return_target
 from models._common import TrainConfig, make_windows, set_seed, timed_train_loop
 from models.patchtst import PatchTST, PatchTSTConfig
 
@@ -58,9 +59,12 @@ class _SeqGRU:
     _x_scaler: StandardScaler | None = field(default=None, init=False, repr=False)
     _y_mu: float = field(default=0.0, init=False)
     _y_sd: float = field(default=1.0, init=False)
+    _x_tail: np.ndarray | None = field(default=None, init=False, repr=False)
 
     def fit_arrays(self, X_arr: np.ndarray, y_arr: np.ndarray) -> None:
         set_seed(self.seed)
+        k_tail = max(0, self.window - 1)
+        self._x_tail = X_arr[-k_tail:].copy() if k_tail > 0 and len(X_arr) > 0 else None
         self._x_scaler = StandardScaler().fit(X_arr)
         xs = self._x_scaler.transform(X_arr)
         self._y_mu = float(np.nanmean(y_arr))
@@ -87,16 +91,21 @@ class _SeqGRU:
     def predict_arrays(self, X_arr: np.ndarray) -> np.ndarray:
         if self._model is None or self._x_scaler is None:
             raise RuntimeError("GRU not fitted")
-        xs = self._x_scaler.transform(X_arr)
+        if self._x_tail is not None and len(self._x_tail) > 0 and len(X_arr) > 0:
+            X_cat = np.vstack([self._x_tail, X_arr])
+            k_pre = len(self._x_tail)
+        else:
+            X_cat = X_arr
+            k_pre = 0
+        xs = self._x_scaler.transform(X_cat)
         Xw, _, idx = make_windows(xs, None, self.window)
-        out = np.full(len(X_arr), np.nan, dtype=float)
-        if not len(idx):
-            return out
-        self._model.eval()
-        with torch.no_grad():
-            pred = self._model(torch.tensor(Xw, dtype=torch.float32)).numpy()
-        out[np.array(idx)] = pred * self._y_sd + self._y_mu
-        return out
+        out = np.full(len(X_cat), np.nan, dtype=float)
+        if len(idx):
+            self._model.eval()
+            with torch.no_grad():
+                pred = self._model(torch.tensor(Xw, dtype=torch.float32)).numpy()
+            out[np.array(idx)] = pred * self._y_sd + self._y_mu
+        return out[k_pre:]
 
 
 class PatchTSTLevelForecaster:
@@ -107,11 +116,18 @@ class PatchTSTLevelForecaster:
         self.seed = seed
         self._inner: PatchTST | None = None
         self._diag: dict = {}
+        self._is_log_return: bool = False
+        self._x_tail: pd.DataFrame | None = None
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "PatchTSTLevelForecaster":
-        p = {**self.cfg, "seed": self.seed}
+        self._is_log_return = _is_log_return_target(y, X)
+        Xc = X.ffill().bfill().fillna(0.0)
+        win = int(self.cfg.get("window", 64))
+        k_tail = max(0, win - 1)
+        self._x_tail = Xc.iloc[-k_tail:].copy() if k_tail > 0 and len(Xc) > 0 else None
+        p = {"device": "cpu", **self.cfg, "seed": self.seed}
         self._inner = PatchTST(PatchTSTConfig(**p))
-        self._inner.fit(X, y)
+        self._inner.fit(Xc, y)
         self._diag = {
             "epochs": self._inner.epochs_used_,
             "train_s": self._inner.train_seconds_,
@@ -121,18 +137,23 @@ class PatchTSTLevelForecaster:
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         assert self._inner is not None
-        pred = self._inner.predict(X)
-        last = X.iloc[:, 0]
-        fallback = last.to_numpy(dtype=float)
-        out = np.where(np.isfinite(pred), pred, fallback)
-        return out
+        Xc = X.ffill().bfill().fillna(0.0)
+        if self._x_tail is not None and len(self._x_tail) > 0 and len(Xc) > 0:
+            X_cat = pd.concat([self._x_tail, Xc], axis=0)
+            k_pre = len(self._x_tail)
+        else:
+            X_cat = Xc
+            k_pre = 0
+        pred = self._inner.predict(X_cat)[k_pre:]
+        fallback = np.zeros(len(X), dtype=float) if self._is_log_return else X.iloc[:, 0].to_numpy(dtype=float)
+        return np.where(np.isfinite(pred), pred, fallback)
 
     def diagnostics(self) -> dict:
         return {"model": "patchtst", **self._diag}
 
 
 class ArimaLevelForecaster:
-    """ARIMA(1,0,1) on the spot rate; h-step level forecast per origin."""
+    """ARIMA(1,0,1) on the spot rate; h-step level or log-return forecast per origin."""
 
     def __init__(self, price_col: str, horizon: int, min_hist: int = 40) -> None:
         self.price_col = price_col
@@ -140,28 +161,64 @@ class ArimaLevelForecaster:
         self.min_hist = min_hist
         self._series: pd.Series | None = None
         self._order = (1, 0, 1)
+        self._fit_res = None
+        self._is_log_return: bool = False
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "ArimaLevelForecaster":
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         self._series = X[self.price_col].reindex(y.index).astype(float)
+        clean_s = self._series.dropna()
+        self._fit_res = None
+        if len(clean_s) >= self.min_hist:
+            try:
+                self._fit_res = ARIMA(clean_s, order=self._order).fit()
+            except Exception:  # noqa: BLE001
+                self._fit_res = None
         return self
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         assert self._series is not None
-        combined = self._series.copy()
-        out = np.full(len(X), np.nan, dtype=float)
-        for j, t in enumerate(X.index):
-            combined.loc[t] = float(X[self.price_col].loc[t])
-            hist = combined.loc[:t].dropna()
-            if len(hist) < self.min_hist:
-                out[j] = float(hist.iloc[-1]) if len(hist) else np.nan
-                continue
-            try:
-                res = ARIMA(hist, order=self._order).fit()
-                fc = res.forecast(steps=self.h)
-                out[j] = float(fc.iloc[-1])
-            except Exception:  # noqa: BLE001
-                out[j] = float(hist.iloc[-1])
-        return out
+        if len(X) == 0:
+            return np.empty(0, dtype=float)
+        spots = X[self.price_col].astype(float).to_numpy()
+        fallback = np.zeros(len(X), dtype=float) if self._is_log_return else spots.copy()
+        combined = pd.concat([self._series, X[self.price_col].astype(float)])
+        combined = combined[~combined.index.duplicated(keep="last")].sort_index().dropna()
+        if len(combined) < self.min_hist or self._fit_res is None:
+            return fallback
+        try:
+            r_all = self._fit_res.apply(combined)
+            params = self._fit_res.params
+            mu = float(params.get("const", 0.0))
+            ar_p = int(self._fit_res.specification["k_ar"])
+            ma_q = int(self._fit_res.specification["k_ma"])
+            ar = np.array([float(params.get(f"ar.L{i}", 0.0)) for i in range(1, ar_p + 1)])
+            ma = np.array([float(params.get(f"ma.L{j}", 0.0)) for j in range(1, ma_q + 1)])
+            y_vals = combined.to_numpy(dtype=float)
+            resids = r_all.resid.to_numpy(dtype=float)
+            pos_map = combined.index.get_indexer(X.index)
+            out = fallback.copy()
+            for j, pos in enumerate(pos_map):
+                if pos < self.min_hist - 1:
+                    continue
+                spot = spots[j]
+                y_hist = list(y_vals[max(0, pos - max(ar_p, 1) + 1) : pos + 1] - mu)
+                e_hist = list(resids[max(0, pos - max(ma_q, 1) + 1) : pos + 1])
+                for _ in range(self.h):
+                    ar_term = sum(ar[i] * y_hist[-1 - i] for i in range(min(ar_p, len(y_hist)))) if ar_p else 0.0
+                    ma_term = sum(ma[k] * e_hist[-1 - k] for k in range(min(ma_q, len(e_hist)))) if ma_q else 0.0
+                    y_hist.append(ar_term + ma_term)
+                    e_hist.append(0.0)
+                val = float(mu + y_hist[-1])
+                if np.isfinite(val):
+                    out[j] = (
+                        float(np.log(max(val, 1e-12) / max(spot, 1e-12)))
+                        if self._is_log_return
+                        else val
+                    )
+            return out
+        except Exception:  # noqa: BLE001
+            return fallback
 
 
 class StackingEnsembleForecaster:
@@ -205,7 +262,7 @@ class StackingEnsembleForecaster:
         es = p.pop("early_stopping_rounds")
         cut = max(1, int(len(X) * (1 - vf)))
         model = xgb.XGBRegressor(
-            tree_method="hist", random_state=self.seed, early_stopping_rounds=es, **p
+            tree_method="hist", n_jobs=1, random_state=self.seed, early_stopping_rounds=es, **p
         )
         model.fit(
             X.iloc[:cut],
@@ -216,6 +273,7 @@ class StackingEnsembleForecaster:
         return model
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "StackingEnsembleForecaster":
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         m = y.notna() & X.notna().all(axis=1)
         Xf, yf = X.loc[m], y.loc[m]
         self._cols = list(Xf.columns)
@@ -257,8 +315,12 @@ class StackingEnsembleForecaster:
             ]
         )
         pred = self._meta.predict(stack)
-        spot = X[self.price_col].to_numpy(dtype=float)
-        return np.where(np.isfinite(pred), pred, spot)
+        fallback = (
+            np.zeros(len(X), dtype=float)
+            if getattr(self, "_is_log_return", False)
+            else X[self.price_col].to_numpy(dtype=float)
+        )
+        return np.where(np.isfinite(pred), pred, fallback)
 
     def diagnostics(self) -> dict:
         return {"model": "stacking", **self._diag}
@@ -296,6 +358,7 @@ class PSOLSTMForecaster:
         )
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "PSOLSTMForecaster":
+        self._is_log_return = _is_log_return_target(y, X)
         m = y.notna() & X.notna().all(axis=1)
         Xf, yf = X.loc[m], y.loc[m]
         tr_sl, va_sl = _split_train_val(len(Xf), self.val_frac)
@@ -343,9 +406,13 @@ class PSOLSTMForecaster:
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         assert self._best is not None
-        pred = self._best.predict_arrays(X.to_numpy(dtype=float))
-        spot = X.iloc[:, 0].to_numpy(dtype=float)
-        return np.where(np.isfinite(pred), pred, spot)
+        pred = self._best.predict_arrays(X.ffill().bfill().fillna(0.0).to_numpy(dtype=float))
+        fallback = (
+            np.zeros(len(X), dtype=float)
+            if getattr(self, "_is_log_return", False)
+            else X.iloc[:, 0].to_numpy(dtype=float)
+        )
+        return np.where(np.isfinite(pred), pred, fallback)
 
     def diagnostics(self) -> dict:
         return {"model": "pso_lstm", **self._diag}

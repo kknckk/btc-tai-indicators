@@ -1,0 +1,142 @@
+{
+  "git_commit": "4ef1004",
+  "panel": {
+    "start": "2009-01-03",
+    "end": "2026-06-12"
+  },
+  "min_cal": 30,
+  "horizons": {
+    "1": {
+      "models": {
+        "naive": {
+          "n_obs": 4787,
+          "levels": {
+            "80%": {
+              "empirical_coverage": 0.8412865251208745,
+              "median_width": 0.08475874271751138,
+              "median_width_rw": 0.08475874271751138,
+              "width_ratio_vs_rw": 1.0,
+              "n_eval": 4757
+            },
+            "95%": {
+              "empirical_coverage": 0.9707799033003994,
+              "median_width": 0.18820046242299782,
+              "median_width_rw": 0.18820046242299782,
+              "width_ratio_vs_rw": 1.0,
+              "n_eval": 4757
+            }
+          }
+        },
+        "xgboost": {
+          "n_obs": 4787,
+          "levels": {
+            "80%": {
+              "empirical_coverage": 0.8446499894891738,
+              "median_width": 0.08518676024360872,
+              "median_width_rw": 0.08475874271751138,
+              "width_ratio_vs_rw": 1.005049833354936,
+              "n_eval": 4757
+            },
+            "95%": {
+              "empirical_coverage": 0.9722514189615303,
+              "median_width": 0.18428942313884988,
+              "median_width_rw": 0.18820046242299782,
+              "width_ratio_vs_rw": 0.9792187583718178,
+              "n_eval": 4757
+            }
+          }
+        }
+      },
+      "curve_xgboost_80": "cov=84.5%, width=0.08519"
+    },
+    "7": {
+      "models": {
+        "naive": {
+          "n_obs": 4775,
+          "levels": {
+            "80%": {
+              "empirical_coverage": 0.856059009483667,
+              "median_width": 0.26453149040739987,
+              "median_width_rw": 0.26453149040739987,
+              "width_ratio_vs_rw": 1.0,
+              "n_eval": 4745
+            },
+            "95%": {
+              "empirical_coverage": 0.9723919915700737,
+              "median_width": 0.47563201511261965,
+              "median_width_rw": 0.47563201511261965,
+              "width_ratio_vs_rw": 1.0,
+              "n_eval": 4745
+            }
+          }
+        },
+        "xgboost": {
+          "n_obs": 4775,
+          "levels": {
+            "80%": {
+              "empirical_coverage": 0.8569020021074816,
+              "median_width": 0.258141775790552,
+              "median_width_rw": 0.26453149040739987,
+              "width_ratio_vs_rw": 0.9758451645699828,
+              "n_eval": 4745
+            },
+            "95%": {
+              "empirical_coverage": 0.9726027397260274,
+              "median_width": 0.4620168414609811,
+              "median_width_rw": 0.47563201511261965,
+              "width_ratio_vs_rw": 0.9713745643290753,
+              "n_eval": 4745
+            }
+          }
+        }
+      },
+      "curve_xgboost_80": "cov=85.7%, width=0.25814"
+    },
+    "30": {
+      "models": {
+        "naive": {
+          "n_obs": 4729,
+          "levels": {
+            "80%": {
+              "empirical_coverage": 0.8418812513300702,
+              "median_width": 0.5763197398413986,
+              "median_width_rw": 0.5763197398413986,
+              "width_ratio_vs_rw": 1.0,
+              "n_eval": 4699
+            },
+            "95%": {
+              "empirical_coverage": 0.969993615662907,
+              "median_width": 1.022138448637449,
+              "median_width_rw": 1.022138448637449,
+              "width_ratio_vs_rw": 1.0,
+              "n_eval": 4699
+            }
+          }
+        },
+        "xgboost": {
+          "n_obs": 4729,
+          "levels": {
+            "80%": {
+              "empirical_coverage": 0.8901894020004256,
+              "median_width": 0.705577714895,
+              "median_width_rw": 0.5763197398413986,
+              "width_ratio_vs_rw": 1.22428170704195,
+              "n_eval": 4699
+            },
+            "95%": {
+              "empirical_coverage": 0.9721217280272398,
+              "median_width": 1.210628702204172,
+              "median_width_rw": 1.022138448637449,
+              "width_ratio_vs_rw": 1.1844077520202747,
+              "n_eval": 4699
+            }
+          }
+        }
+      },
+      "curve_xgboost_80": "cov=89.0%, width=0.70558"
+    }
+  },
+  "tsfm_cqr": {},
+  "runtime_s": 23.1,
+  "tsfm_mode": "stub"
+}

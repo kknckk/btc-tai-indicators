@@ -12,6 +12,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVR
 
 from experiments.sgh.tier1_wheat import LSTMLevelForecaster, _split_train_val, _val_mse
+from experiments.sgh.tier1_wig20 import _is_log_return_target
 from experiments.sgh.tier2_eurpln import TFTForecaster
 from models._common import TrainConfig, make_windows, set_seed, timed_train_loop
 
@@ -78,9 +79,12 @@ class _SeqHellFormer:
     _x_scaler: StandardScaler | None = field(default=None, init=False, repr=False)
     _y_mu: float = field(default=0.0, init=False)
     _y_sd: float = field(default=1.0, init=False)
+    _x_tail: np.ndarray | None = field(default=None, init=False, repr=False)
 
     def fit_arrays(self, X_arr: np.ndarray, y_arr: np.ndarray) -> None:
         set_seed(self.seed)
+        k_tail = max(0, self.window - 1)
+        self._x_tail = X_arr[-k_tail:].copy() if k_tail > 0 and len(X_arr) > 0 else None
         self._x_scaler = StandardScaler().fit(X_arr)
         xs = self._x_scaler.transform(X_arr)
         self._y_mu = float(np.nanmean(y_arr))
@@ -114,16 +118,21 @@ class _SeqHellFormer:
     def predict_arrays(self, X_arr: np.ndarray) -> np.ndarray:
         if self._model is None or self._x_scaler is None:
             raise RuntimeError("HellFormer not fitted")
-        xs = self._x_scaler.transform(X_arr)
+        if self._x_tail is not None and len(self._x_tail) > 0 and len(X_arr) > 0:
+            X_cat = np.vstack([self._x_tail, X_arr])
+            k_pre = len(self._x_tail)
+        else:
+            X_cat = X_arr
+            k_pre = 0
+        xs = self._x_scaler.transform(X_cat)
         Xw, _, idx = make_windows(xs, None, self.window)
-        out = np.full(len(X_arr), np.nan, dtype=float)
-        if not len(idx):
-            return out
-        self._model.eval()
-        with torch.no_grad():
-            pred = self._model(torch.tensor(Xw, dtype=torch.float32)).numpy()
-        out[np.array(idx)] = pred * self._y_sd + self._y_mu
-        return out
+        out = np.full(len(X_cat), np.nan, dtype=float)
+        if len(idx):
+            self._model.eval()
+            with torch.no_grad():
+                pred = self._model(torch.tensor(Xw, dtype=torch.float32)).numpy()
+            out[np.array(idx)] = pred * self._y_sd + self._y_mu
+        return out[k_pre:]
 
 
 class HellFormerForecaster:
@@ -147,8 +156,10 @@ class HellFormerForecaster:
         self._best: _SeqHellFormer | None = None
         self._cols: list[str] = []
         self._diag: dict = {}
+        self._is_log_return: bool = False
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "HellFormerForecaster":
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         m = y.notna() & X.notna().all(axis=1)
         Xf, yf = X.loc[m], y.loc[m]
         self._cols = _feature_cols(Xf, self.price_col)
@@ -208,8 +219,12 @@ class HellFormerForecaster:
         assert self._best is not None
         use = self._cols + [self.price_col]
         pred = self._best.predict_arrays(X[use].to_numpy(dtype=float))
-        spot = X[self.price_col].to_numpy(dtype=float)
-        return np.where(np.isfinite(pred), pred, spot)
+        fallback = (
+            np.zeros(len(X), dtype=float)
+            if self._is_log_return
+            else X[self.price_col].to_numpy(dtype=float)
+        )
+        return np.where(np.isfinite(pred), pred, fallback)
 
     def diagnostics(self) -> dict:
         return {"model": "hellformer", **self._diag}
@@ -230,11 +245,13 @@ class SVMLevelForecaster:
         self._cols: list[str] = []
         self._c: float = float(self.c_grid[0])
         self._diag: dict = {}
+        self._is_log_return: bool = False
 
     def _gamma(self, n_feat: int) -> float:
         return 1.0 / max(n_feat, 1)
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "SVMLevelForecaster":
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         m = y.notna() & X.notna().all(axis=1)
         Xf, yf = X.loc[m], y.loc[m]
         self._cols = _feature_cols(Xf, self.price_col)
@@ -269,9 +286,14 @@ class SVMLevelForecaster:
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         assert self._model is not None and self._scaler is not None
-        pred = self._model.predict(self._scaler.transform(X[self._cols].to_numpy(dtype=float)))
-        spot = X[self.price_col].to_numpy(dtype=float)
-        return np.where(np.isfinite(pred), pred, spot)
+        X_clean = X[self._cols].ffill().bfill().fillna(0.0)
+        pred = self._model.predict(self._scaler.transform(X_clean.to_numpy(dtype=float)))
+        fallback = (
+            np.zeros(len(X), dtype=float)
+            if self._is_log_return
+            else X[self.price_col].to_numpy(dtype=float)
+        )
+        return np.where(np.isfinite(pred), pred, fallback)
 
     def diagnostics(self) -> dict:
         return {"model": "svm", **self._diag}

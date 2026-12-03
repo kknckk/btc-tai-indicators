@@ -31,6 +31,8 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from evaluation.dm_test import dm_test
+from models.dlinear import DLinear, DLinearConfig
 from models.moderntcn import ModernTCN, ModernTCNConfig
 from models.patchtst import PatchTST, PatchTSTConfig
 
@@ -186,6 +188,9 @@ def calc_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
 # Model factory
 # ---------------------------------------------------------------------------
 def make_model(name: str, model_cfg: dict, seed: int):
+    if name == "dlinear":
+        cfg = DLinearConfig(**{**model_cfg, "seed": seed})
+        return DLinear(cfg), cfg.window
     if name == "moderntcn":
         cfg = ModernTCNConfig(**{**model_cfg, "seed": seed})
         return ModernTCN(cfg), cfg.window
@@ -215,8 +220,10 @@ def run_one_fold(model_name, model_cfg, seed, X: pd.DataFrame, y: pd.Series, tra
     return y_test[valid], preds_test[valid], model.n_params, model.epochs_used_, model.train_seconds_
 
 
-def evaluate_model_horizon(model_name, model_cfg, seeds, X, y, wf_folds, window):
+def evaluate_model_horizon(model_name, model_cfg, seeds, X, y, wf_folds, window, horizon: int = 1):
     all_true, all_pred = [], []
+    per_seed_true = {s: [] for s in seeds}
+    per_seed_pred = {s: [] for s in seeds}
     n_params = None
     epochs_list, seconds_list = [], []
 
@@ -230,6 +237,8 @@ def evaluate_model_horizon(model_name, model_cfg, seeds, X, y, wf_folds, window)
             if len(preds) == 0:
                 continue
             seed_preds.append(preds)
+            per_seed_true[seed].append(y_test)
+            per_seed_pred[seed].append(preds)
             y_test_fold = y_test
             n_params = n_p
             epochs_list.append(epochs_used)
@@ -242,17 +251,40 @@ def evaluate_model_horizon(model_name, model_cfg, seeds, X, y, wf_folds, window)
         all_pred.append(avg_pred)
 
     if not all_true:
-        return None
+        return None, None, None
 
     y_true_cat = np.concatenate(all_true)
     y_pred_cat = np.concatenate(all_pred)
     metrics = calc_metrics(y_true_cat, y_pred_cat)
+
+    # Per-seed dispersion
+    seed_rmses, seed_r2s, seed_das = [], [], []
+    for s in seeds:
+        if per_seed_true[s]:
+            sm = calc_metrics(np.concatenate(per_seed_true[s]), np.concatenate(per_seed_pred[s]))
+            seed_rmses.append(sm["RMSE"])
+            seed_r2s.append(sm["R2_OOS_vs_RW"])
+            seed_das.append(sm["directional_accuracy"])
+    metrics["seed_mean_RMSE"] = float(np.mean(seed_rmses)) if seed_rmses else None
+    metrics["seed_std_RMSE"] = float(np.std(seed_rmses, ddof=0)) if seed_rmses else None
+    metrics["seed_mean_R2_OOS"] = float(np.mean(seed_r2s)) if seed_r2s else None
+    metrics["seed_std_R2_OOS"] = float(np.std(seed_r2s, ddof=0)) if seed_r2s else None
+    metrics["seed_mean_dir_acc"] = float(np.mean(seed_das)) if seed_das else None
+    metrics["per_seed_RMSE"] = {str(s): float(r) for s, r in zip(seeds, seed_rmses)}
+
+    # Diebold-Mariano HLN test vs Random Walk (zero return forecast)
+    se_model = (y_true_cat - y_pred_cat) ** 2
+    se_rw = y_true_cat ** 2
+    dm_stat, dm_p = dm_test(se_model, se_rw, h=horizon)
+    metrics["dm_vs_rw_stat"] = float(dm_stat) if np.isfinite(dm_stat) else None
+    metrics["dm_vs_rw_p"] = float(dm_p) if np.isfinite(dm_p) else None
+
     metrics["n_parameters"] = int(n_params) if n_params is not None else None
     metrics["train_seconds_total"] = float(np.sum(seconds_list)) if seconds_list else None
     metrics["train_seconds_per_fit"] = float(np.mean(seconds_list)) if seconds_list else None
     metrics["epochs_used_avg"] = float(np.mean(epochs_list)) if epochs_list else None
     metrics["n_folds_used"] = len(all_true)
-    return metrics
+    return metrics, y_true_cat, y_pred_cat
 
 
 # ---------------------------------------------------------------------------
@@ -265,7 +297,7 @@ def load_config(path: str) -> dict:
 
 def apply_smoke_overrides(cfg: dict) -> dict:
     smoke = cfg.get("smoke", {})
-    for model_name in ("moderntcn", "patchtst"):
+    for model_name in cfg.get("models", {}):
         cfg["models"][model_name]["max_epochs"] = smoke.get("max_epochs", 3)
         cfg["models"][model_name]["patience"] = smoke.get("patience", 2)
     cfg["walk_forward"]["n_folds"] = smoke.get("n_folds", 2)
@@ -275,18 +307,21 @@ def apply_smoke_overrides(cfg: dict) -> dict:
 
 def to_markdown_table(results: dict) -> str:
     lines = [
-        "| Model | Horizon (d) | RMSE | MAE | R2_OOS_vs_RW | Dir. Acc. | n_params | train_s/fit | folds |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Model | Horizon (d) | Ens. RMSE | Seed Mean±Std RMSE | R2_OOS_vs_RW | Dir. Acc. | DM-p vs RW | DM-p vs DLinear | n_params | train_s/fit |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for model_name, by_horizon in results["results"].items():
         for horizon, m in by_horizon.items():
             if m is None:
-                lines.append(f"| {model_name} | {horizon} | - | - | - | - | - | - | 0 |")
+                lines.append(f"| {model_name} | {horizon} | - | - | - | - | - | - | - | - |")
                 continue
+            sm = f"{m['seed_mean_RMSE']:.6f}±{m['seed_std_RMSE']:.6f}" if m.get("seed_mean_RMSE") is not None else "-"
+            dmp_rw = f"{m['dm_vs_rw_p']:.4f}" if m.get("dm_vs_rw_p") is not None else "-"
+            dmp_dl = f"{m['dm_vs_dlinear_p']:.4f}" if m.get("dm_vs_dlinear_p") is not None else "—"
             lines.append(
-                f"| {model_name} | {horizon} | {m['RMSE']:.6f} | {m['MAE']:.6f} | "
+                f"| {model_name} | {horizon} | {m['RMSE']:.6f} | {sm} | "
                 f"{m['R2_OOS_vs_RW']:.4f} | {m['directional_accuracy']:.4f} | "
-                f"{m['n_parameters']} | {m['train_seconds_per_fit']:.2f} | {m['n_folds_used']} |"
+                f"{dmp_rw} | {dmp_dl} | {m['n_parameters']} | {m['train_seconds_per_fit']:.2f} |"
             )
     return "\n".join(lines)
 
@@ -298,14 +333,22 @@ def main():
         default=os.path.join(REPO_ROOT, "experiments", "configs", "neural.yaml"),
     )
     parser.add_argument("--smoke", action="store_true", help="Tiny epochs + subsample, for CI/local sanity checks.")
+    parser.add_argument("--seed", type=int, action="append", help="Override config seeds (repeatable).")
+    parser.add_argument("--device", default=None, help="Override torch device (cpu, mps, cuda).")
+    parser.add_argument("--threads", type=int, default=6, help="CPU threads for PyTorch.")
     parser.add_argument("--output-dir", default=os.path.join(REPO_ROOT, "results"))
     args = parser.parse_args()
 
-    torch.set_num_threads(2)
+    torch.set_num_threads(args.threads)
 
     cfg = load_config(args.config)
     if args.smoke:
         cfg = apply_smoke_overrides(cfg)
+    if args.seed:
+        cfg["seeds"] = list(args.seed)
+    if args.device:
+        for mcfg in cfg.get("models", {}).values():
+            mcfg["device"] = args.device
 
     logger.info("Data source: %s", _DATA_SOURCE)
     logger.info("Walk-forward source: %s", _WF_SOURCE)
@@ -324,6 +367,7 @@ def main():
 
     wf_cfg = cfg["walk_forward"]
     seeds = cfg["seeds"]
+    model_names = [m for m in ("dlinear", "moderntcn", "patchtst") if m in cfg["models"]]
 
     results = {
         "meta": {
@@ -336,13 +380,14 @@ def main():
             "smoke": args.smoke,
             "generated_at": pd.Timestamp.now(tz="UTC").isoformat(),
         },
-        "results": {"moderntcn": {}, "patchtst": {}},
+        "results": {m: {} for m in model_names},
     }
 
     X_full = df[feature_cols]
     start_all = time.perf_counter()
+    saved_preds: dict[tuple[str, int], tuple[np.ndarray, np.ndarray]] = {}
 
-    for model_name in ("moderntcn", "patchtst"):
+    for model_name in model_names:
         model_cfg = dict(cfg["models"][model_name])
         window = model_cfg["window"]
         for h in cfg["horizons"]:
@@ -372,13 +417,14 @@ def main():
                     embargo=h * wf_cfg.get("embargo_multiplier", 1),
                 )
 
-            logger.info("[%s] horizon=%d: %d walk-forward folds", model_name, h, len(wf_folds))
+            logger.info("[%s] horizon=%d: %d walk-forward folds (seeds=%s)", model_name, h, len(wf_folds), seeds)
             t0 = time.perf_counter()
-            metrics = evaluate_model_horizon(model_name, model_cfg, seeds, X_full, y_full, wf_folds, window)
+            metrics, yt, yp = evaluate_model_horizon(model_name, model_cfg, seeds, X_full, y_full, wf_folds, window, horizon=h)
             elapsed = time.perf_counter() - t0
             if metrics is None:
                 logger.warning("[%s] horizon=%d produced no OOS predictions.", model_name, h)
             else:
+                saved_preds[(model_name, h)] = (yt, yp)
                 logger.info(
                     "[%s] horizon=%d RMSE=%.6f MAE=%.6f R2_OOS=%.4f DirAcc=%.4f n_params=%d (%.1fs)",
                     model_name,
@@ -391,6 +437,23 @@ def main():
                     elapsed,
                 )
             results["results"][model_name][str(h)] = metrics
+
+    # Pairwise DM tests vs DLinear on aligned tail of each horizon
+    for h in cfg["horizons"]:
+        if ("dlinear", h) in saved_preds:
+            yt_dl, yp_dl = saved_preds[("dlinear", h)]
+            for model_name in model_names:
+                if model_name == "dlinear" or (model_name, h) not in saved_preds:
+                    continue
+                yt_m, yp_m = saved_preds[(model_name, h)]
+                k = min(len(yt_dl), len(yt_m))
+                se_m = (yt_m[-k:] - yp_m[-k:]) ** 2
+                se_dl = (yt_dl[-k:] - yp_dl[-k:]) ** 2
+                stat, pval = dm_test(se_m, se_dl, h=h)
+                m_entry = results["results"][model_name][str(h)]
+                if m_entry is not None:
+                    m_entry["dm_vs_dlinear_stat"] = float(stat) if np.isfinite(stat) else None
+                    m_entry["dm_vs_dlinear_p"] = float(pval) if np.isfinite(pval) else None
 
     results["meta"]["total_runtime_seconds"] = float(time.perf_counter() - start_all)
 

@@ -15,6 +15,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVR
 
 from experiments.sgh.tier1_wheat import XGBLevelForecaster, _split_train_val, _val_mse
+from experiments.sgh.tier1_wig20 import _is_log_return_target
 from models._common import TrainConfig, make_windows, set_seed, timed_train_loop
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,7 @@ class _LSTMSVRBundle:
     _x_scaler: StandardScaler | None = field(default=None, init=False, repr=False)
     _y_mu: float = field(default=0.0, init=False)
     _y_sd: float = field(default=1.0, init=False)
+    _x_tail: np.ndarray | None = field(default=None, init=False, repr=False)
 
     def _gamma(self, n_feat: int) -> float | str:
         if self.svr_gamma == "scale":
@@ -66,6 +68,8 @@ class _LSTMSVRBundle:
 
     def fit_arrays(self, X_arr: np.ndarray, y_arr: np.ndarray) -> None:
         set_seed(self.seed)
+        k_tail = max(0, self.window - 1)
+        self._x_tail = X_arr[-k_tail:].copy() if k_tail > 0 and len(X_arr) > 0 else None
         self._x_scaler = StandardScaler().fit(X_arr)
         xs = self._x_scaler.transform(X_arr)
         self._y_mu = float(np.nanmean(y_arr))
@@ -106,17 +110,22 @@ class _LSTMSVRBundle:
     def predict_arrays(self, X_arr: np.ndarray) -> np.ndarray:
         if self._encoder is None or self._svr is None or self._x_scaler is None:
             raise RuntimeError("LSTM-SVR not fitted")
-        xs = self._x_scaler.transform(X_arr)
+        if self._x_tail is not None and len(self._x_tail) > 0 and len(X_arr) > 0:
+            X_cat = np.vstack([self._x_tail, X_arr])
+            k_pre = len(self._x_tail)
+        else:
+            X_cat = X_arr
+            k_pre = 0
+        xs = self._x_scaler.transform(X_cat)
         Xw, _, idx = make_windows(xs, None, self.window)
-        out = np.full(len(X_arr), np.nan, dtype=float)
-        if not len(idx):
-            return out
-        self._encoder.eval()
-        with torch.no_grad():
-            z = self._encoder(torch.tensor(Xw, dtype=torch.float32)).numpy()
-        pred = self._svr.predict(z)
-        out[np.array(idx)] = pred
-        return out
+        out = np.full(len(X_cat), np.nan, dtype=float)
+        if len(idx):
+            self._encoder.eval()
+            with torch.no_grad():
+                z = self._encoder(torch.tensor(Xw, dtype=torch.float32)).numpy()
+            pred = self._svr.predict(z)
+            out[np.array(idx)] = pred
+        return out[k_pre:]
 
 
 class LSTMSVRLevelForecaster:
@@ -139,8 +148,10 @@ class LSTMSVRLevelForecaster:
         self.svr_gamma_grid = tuple(raw_g)
         self._best: _LSTMSVRBundle | None = None
         self._diag: dict = {}
+        self._is_log_return: bool = False
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "LSTMSVRLevelForecaster":
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         m = y.notna() & X.notna().all(axis=1)
         Xf, yf = X.loc[m], y.loc[m]
         tr_sl, va_sl = _split_train_val(len(Xf), self.val_frac)
@@ -198,9 +209,14 @@ class LSTMSVRLevelForecaster:
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         assert self._best is not None
-        pred = self._best.predict_arrays(X.to_numpy(dtype=float))
-        spot = X[self.price_col].to_numpy(dtype=float)
-        return np.where(np.isfinite(pred), pred, spot)
+        X_clean = X.ffill().bfill().fillna(0.0)
+        pred = self._best.predict_arrays(X_clean.to_numpy(dtype=float))
+        fallback = (
+            np.zeros(len(X), dtype=float)
+            if self._is_log_return
+            else X[self.price_col].to_numpy(dtype=float)
+        )
+        return np.where(np.isfinite(pred), pred, fallback)
 
     def diagnostics(self) -> dict:
         return {"model": "lstm_svr", **self._diag}
@@ -246,6 +262,7 @@ class GarchMidasLevelForecaster:
     _lags: int = field(default=0, init=False)
     _dist: str = field(default="normal", init=False)
     _params: pd.Series | None = field(default=None, init=False)
+    _is_log_return: bool = field(default=False, init=False)
 
     def _scaled_returns(self, ret: pd.Series, k: int, t1: float, t2: float) -> pd.Series:
         tau = _midas_tau(ret, k, t1, t2, self.rv_window)
@@ -290,7 +307,7 @@ class GarchMidasLevelForecaster:
     ) -> float:
         sr = self._scaled_returns(ret_upto, k, t1, t2).dropna()
         if len(sr) < max(10, lags + 5):
-            return float(price)
+            return 0.0 if self._is_log_return else float(price)
         tau_last = float(_midas_tau(ret_upto, k, t1, t2, self.rv_window).dropna().iloc[-1])
         scaled = sr * 100.0
         pos = len(scaled) - 1
@@ -300,7 +317,9 @@ class GarchMidasLevelForecaster:
             f = res.forecast(horizon=self.horizon, start=pos, reindex=False, method="analytic")
         mu_scaled = float(f.mean.iloc[-1].sum()) / 100.0
         mu_h = mu_scaled * np.sqrt(max(tau_last, 1e-12))
-        return float(price * np.exp(mu_h))
+        if not np.isfinite(mu_h):
+            return 0.0 if self._is_log_return else float(price)
+        return float(mu_h) if self._is_log_return else float(price * np.exp(mu_h))
 
     def _predict_slice(
         self,
@@ -312,17 +331,36 @@ class GarchMidasLevelForecaster:
         lags: int,
         dist: str,
     ) -> np.ndarray:
-        out = np.full(len(X), np.nan, dtype=float)
-        for j, t in enumerate(X.index):
-            hist = self.returns.loc[:t].dropna()
-            price = float(X[self.price_col].loc[t])
-            try:
-                out[j] = self._level_at(price, hist, params, k, t1, t2, lags, dist)
-            except Exception:  # noqa: BLE001
-                out[j] = price
-        return out
+        del dist
+        if len(X) == 0:
+            return np.empty(0, dtype=float)
+        t_last = X.index[-1]
+        ret_sub = self.returns.loc[:t_last]
+        sr = self._scaled_returns(ret_sub, k, t1, t2).dropna()
+        prices = X[self.price_col].astype(float).to_numpy()
+        fallback = np.zeros(len(X), dtype=float) if self._is_log_return else prices.copy()
+        if len(sr) < max(10, lags + 5):
+            return fallback
+        tau_s = _midas_tau(ret_sub, k, t1, t2, self.rv_window).reindex(X.index).ffill().bfill()
+        c = float(params.iloc[0])
+        phi = float(params.iloc[1]) if lags >= 1 and len(params) > 1 else 0.0
+        sr_aligned = (sr * 100.0).reindex(X.index).ffill().fillna(0.0).to_numpy(dtype=float)
+        tot = np.zeros_like(sr_aligned)
+        prev = sr_aligned.copy()
+        for _ in range(self.horizon):
+            nxt = c + phi * prev
+            tot += nxt
+            prev = nxt
+        mu_scaled = tot / 100.0
+        tau_arr = np.maximum(tau_s.to_numpy(dtype=float), 1e-12)
+        mu_h = mu_scaled * np.sqrt(tau_arr)
+        valid = np.isfinite(mu_h)
+        if self._is_log_return:
+            return np.where(valid, mu_h, 0.0)
+        return np.where(valid, prices * np.exp(mu_h), prices)
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "GarchMidasLevelForecaster":
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         ret = self.returns.reindex(X.index)
         n = len(X)
         tr_sl, va_sl = _split_train_val(n, self.val_frac)

@@ -1,0 +1,146 @@
+---
+title: "Ocena merytoryczno-metodologiczna raportu SGH z zadania 1.4 (wersja 2.0) oraz odpowiedzi na uwagi"
+subtitle: "Projekt FENG.01.01-IP.01-A059/23 — porównanie wersji 1.0 (30.10.2026) i wersji 2.0 (24.11.2026)"
+date: "2026-11-29"
+lang: pl
+bibliography: references.bib
+link-citations: true
+format:
+  docx:
+    toc: true
+    toc-depth: 2
+    number-sections: true
+---
+
+# Synteza zarządcza i werdykt odbiorowy
+
+Przedmiotem analizy są dwa dokumenty przekazane przez zespół SGH w listopadzie 2026 r.: *Odpowiedzi na uwagi do raportu z zadania 1.4* (39 stron, 123 uwagi w 9 blokach) oraz *Raport z realizacji zadania 1.4. Potok modeli uczenia maszynowego i sztucznej inteligencji*, wersja 2.0 z 24.11.2026 r. (75 stron, 26 tabel, załączniki A–C), zestawione z wersją 1.0 z 30.10.2026 r. (42 strony, 23 tabele).
+
+**Główne ustalenia audytu porównawczego (v1.0 → v2.0):**
+
+1. **Wzrost objętości o 79% przy minimalnej zmianie obliczeń.** Dokument urósł o 33 strony, lecz ze **190 kombinacji** przeliczono ponownie **wyłącznie 4 przebiegi**: miesięczne modele VAR i BVAR dla poziomu stopy NBP na horyzontach 1 i 12 miesięcy po dodaniu 1-miesięcznego opóźnienia publikacji CPI (Uwagi 52–53, Tab. 10). Pozostałe **186 kombinacji** powtarza wyniki z v1.0 (poza nieudokumentowaną korektą w Tabeli 14 dla cen obligacji).
+2. **Strategia „rozbrojenia przez zastrzeżenie” i odroczenia na niezatwierdzony plan 2027 r.** W ponad połowie ze 123 odpowiedzi zespół SGH przyjął jednolitą linię obrony: wyniki zadania 1.4 mają charakter wyłącznie „wstępny, integracyjny i diagnostyczny”, natomiast systematyczne strojenie, selekcja cech, odświeżenie danych, dobór właściwych funkcji straty (RMSE, QLIKE), benchmarków domenowych i testów istotności zostają przesunięte na *„prace planowane na 2027 r., których szczegółowy plan nie został jeszcze zatwierdzony”* (Uwagi 1, 4–5, 7–15, 17–19, 42–43, 88–91, 103–105, 117).
+3. **Wycofanie nieprawdziwych deklaracji z wersji 1.0.** Pod wpływem recenzji skorygowano twierdzenia sprzeczne ze stanem faktycznym: (a) wycofano deklarację zgodności prognoz lokalnych i bankowych „pozycja po pozycji w przyjętej tolerancji” — w v2.0 przyznano, że **żadnemu modelowi nie przypisano statusu potwierdzonej zgodności liczbowej** (§6.6, s. 29); (b) usunięto fałszywą tezę o przewadze modelu TFT z predyktorami dla BTC na rzecz SVR na samej historii kursu (Uwagi 32, 115); (c) wyeksponowano brak istotności 5% dla pełnej krzywej i cen obligacji oraz pogorszenie wyceny o $-48{,}8\%$ w segmencie 10Y+ (Uwagi 65, 67, 71–72).
+4. **Nowe załączniki A–C podważają główne tezy raportu i ujawniają nowe błędy.** Dodany Załącznik A (Tab. 24–25) pokazuje, że po przejściu z MAPE na symetryczny RMSE lider zmienia się w **6 z 12 par wskaźnik–horyzont**, a deklarowane w Rozdziale 7 przewagi topnieją o połowę lub zmieniają znak. Równocześnie w nowych partiach tekstu ujawniono siedem istotnych sprzeczności (m.in. trzy wykluczające się liczebności próby obligacyjnej: 19, 567 i 1 911 momentów; podwójną implementację R vs Python bez weryfikacji zgodności; ciche wykreślenie 4 modeli z tabeli przekazania).
+
+**Werdykt:** Wersja 2.0 rzetelniej opisuje ograniczenia potoku, dzięki czemu pozwala odebrać **techniczne uruchomienie interfejsów** w zakresie objętym testem integracyjnym. Raport **nie dowodzi natomiast przewagi prognostycznej żadnego modelu poziomu cen nad błądzeniem losowym**, nie realizuje znacznej części metod z zadania 1.1 i wymaga twardych warunków odbiorowych przed otwarciem prac na 2027 r.
+
+# Bilans weryfikacji zarzutów z I rundy recenzji
+
+Sposób odniesienia się zespołu SGH do dwunastu głównych grup zarzutów z I rundy przedstawia Tabela 1.
+
+| Zarzut wobec wersji 1.0 (nr uwag) | Reakcja SGH w wersji 2.0 | Ocena merytoryczna |
+|---|---|---|
+| **Przeciek CPI w panelu miesięcznym NBP** (Uwagi 52–53) | Przeliczono VAR i BVAR z 1-mies. opóźnieniem CPI (§4.3, Tab. 10). | **Naprawiono.** Po usunięciu przecieku strata VAR na $h=12$ mies. wzrosła z $-13{,}6\%$ do **$-20{,}3\%$** wobec RW. |
+| **Brak MAE i RMSE dla poziomów** (Uwagi 42–43) | Dodano Załącznik A (Tab. 24–25) z MAE, RMSE i $\Delta\text{RMSE}$. | **Dodano tabele**, lecz w Rozdz. 7 i Tab. 23 pozostawiono narrację opartą na zawyżonym MAPE. |
+| **Brak testów istotności (DM, CW, MCS)** (Uwagi 16, 42–43, 48) | Zero nowych testów; dodano zastrzeżenia słowne, testy odłożono na 2027 r. | **Unik.** Prognozy są zapisane na dysku (Uwaga 45) — wyliczenie testów DM/CW zajmuje sekundy. |
+| **Zmienność: MAE na $r_t^2$ i średnia 5-dniowa** (Uwagi 46–47, 123) | Przyznano w tekście potrzebę QLIKE i GARCH(1,1); tabele 17, 19, 21 bez zmian. | **Brak korekty obliczeń.** Kolumna RMSE w tych samych tabelach obala tezę o przewadze EGARCH. |
+| **Zgodność 1:1 lokalnie–GCP** (Uwagi 57, 74–86) | Wycofano deklarację zgodności 1:1; dodano słownik nazw (Tab. 6) i statusy (§6.6). | **Korekta stanu faktycznego.** Żaden model nie ma zweryfikowanej zgodności liczbowej lokalnie–GCP. |
+| **Obligacje: filtr na OOS, brak istotności krzywej/cen, 10Y+** (Uwagi 58–73) | Przyznano brak istotności 5% krzywej i cen, $-48{,}8\%$ na 10Y+ i roboczy status $p$; dodano Rys. 7. | **Uczciwszy opis**, ale odmówiono błędów per tenor (Uwaga 62) i wprowadzono sprzeczność próby. |
+| **Narracja BTC (TFT vs SVR) i dane do 31.03.2025** (Uwagi 32–35, 37, 115) | Skorygowano opis na korzyść SVR; dane nadal ucięte 31.03.2025; brak on-chain i sentymentu. | **Skorygowano narrację**, lecz wyniki BTC pozostają 20-miesięcznym testem archiwalnym bez cech krypto. |
+| **Decyzje RPP: 17 obs., 1 zmiana, brak macierzy pomyłek** (Uwagi 49–51, 55–56) | Wzmocniono zastrzeżenie diagnostyczne; odmówiono włączenia macierzy pomyłek (Uwaga 55). | **Częściowo.** Pominięcie tabeli $3\times 3$ w 75-stronicowym raporcie jest nieuzasadnione. |
+| **Płytka kalibracja (1–4 konfig., 3 ziarna)** (Uwagi 4–6, 14, 119–120) | Przyznano brak grid/random/Bayes search; strojenie przesunięto na 2027 r. | **Odroczono.** Obecne przebiegi nie dają podstaw do selekcji ani odrzucania rodzin modeli. |
+| **Rozdźwięk z zad. 1.1 i brak modeli bankowych** (Uwagi 7–13, 15, 49, 73) | Uznano raport 1.1 za „niezamknięty przegląd”, a kredyty/depozyty przypisano do zad. 1.5. | **Wyjaśnienie formalne**, utrzymujące głęboki rozziew między przeglądem 1.1 a prostotą modeli w 1.4. |
+| **Brak czasów treningu/inferencji i testów GPU/MPS** (Uwagi 88–94, 108) | Zoptymalizowano adapter VAR (z 4 h do 13–23 min na CPU); brak pomiarów i testów GPU/MPS. | **Naprawiono 1 wąskie gardło**, lecz nie podano wymaganych parametrów operacyjnych potoku. |
+| **Brak bibliografii metodologicznej** (Uwaga 122) | Odmowa dodania nawet selektywnej bibliografii w raporcie 1.4. | **Błąd warsztatowy** w projekcie B+R, skutkujący nieścisłościami przy przywoływaniu metod z nazwy. |
+
+: Rozliczenie głównych uwag recenzenckich w wersji 2.0 raportu SGH {#tbl-rozliczenie tbl-colwidths="[28,34,38]"}
+
+Dwa elementy tego zestawienia wymagają podkreślenia:
+
+- **Skutek usunięcia przecieku CPI w modelach stopy NBP (Tab. 10, s. 37).** W wersji 1.0 miesięczne modele VAR i BVAR korzystały z odczytu inflacji CPI za miesiąc $t$ (publikowanego dopiero w połowie miesiąca $t+1$), dając na $h=12$ miesięcy MAE równe 1,003 pkt proc. ($-13{,}6\%$ wobec RW równego 0,882 pkt proc.). Po wprowadzeniu 1-miesięcznego opóźnienia publikacji [@orphanides2001realtime; @croushorestark2001] błąd 12-miesięczny VAR wzrósł do **1,062 pkt proc.** ($-20{,}3\%$ wobec RW), a na $h=1$ miesiąc modele VAR i BVAR nadal mają błąd ponad pięciokrotnie wyższy od prognozy naiwnej (0,083 i 0,093 wobec 0,015 pkt proc.). Pokazuje to, że część relatywnie dobrego wyniku długoterminowego w v1.0 pochodziła bezpośrednio z użycia przyszłej informacji.
+- **Odwrót od deklaracji zgodności lokalnie–GCP (§6.4 i §6.6).** W v1.0 (§6.4, s. 14) twierdzono, że wyniki bankowe weryfikowano z lokalnymi *„pozycja po pozycji”* w przyjętej tolerancji. W v2.0 przyznano, że z powodu odmiennych serii (Brent zamiast WTI w FX, `RISK_SCORE` w BTC, własne dane obligacyjne), innych horyzontów i okien oceny **żaden model z Tabeli 7 nie uzyskał statusu potwierdzonej zgodności liczbowej** (§6.6, s. 29). Status „zaliczony” dokumentuje więc jedynie bezawaryjne wykonanie kodu interfejsu.
+
+# Załącznik A (Tab. 24–25): erozja przewag po przejściu z MAPE na RMSE
+
+Dodany w wersji 2.0 Załącznik A (s. 68–69) zestawia błędy MAE i RMSE obliczone dla tych samych prognoz testowych, które w Rozdziale 7 oceniano za pomocą MAPE. Porównanie obu miar podważa większość pozytywnych wniosków o prognozowaniu poziomów (Tabela 2).
+
+| Wskaźnik i horyzont | Model wyróżniony w Rozdz. 7 | Poprawa MAPE (Rozdz. 7) | Zmiana $\Delta\text{RMSE}$ (Tab. 24) | Zgodność lidera MAPE i RMSE (Tab. 25) |
+|---|---|---:|---:|---|
+| **EUR/PLN**, $h=1$ | VAR (z predyktorami) | $+0{,}7\%$ | **$-0{,}6\%$** | **Nie** — wg RMSE wygrywa prognoza naiwna |
+| **EUR/PLN**, $h=30$ | BVAR / VAR (z predyktorami) | $+6{,}1\%$ | **$+3{,}3\%$** | **Nie** (zmiana BVAR → VAR; spadek o połowę) |
+| **USD/PLN**, $h=30$ | VAR (z predyktorami) | $+5{,}6\%$ | **$+2{,}9\%$** | Tak, lecz skala przewagi spada o połowę |
+| **USD/PLN**, $h=30$ | TFT (historia targetu) | $+5{,}1\%$ | **$+1{,}3\%$** | — (czterokrotny spadek przewagi) |
+| **USD/PLN**, $h=30$ | XGBoost (z predyktorami) | $+3{,}2\%$ | **$-0{,}1\%$** | — (**zmiana znaku**: gorszy od RW wg RMSE) |
+| **WIG20**, $h=30$ | ARIMA (z predyktorami) | $0{,}0\%$ | $0{,}0\%$ | **Nie** ($173{,}0$ vs $173{,}0$ pkt — remis) |
+| **Złoto**, $h=1$ | LSTM (historia targetu) | $+0{,}1\%$ | **$-0{,}1\%$** | **Nie** — wg RMSE wygrywa prognoza naiwna |
+| **Złoto**, $h=30$ | LSTM (historia targetu) | $+3{,}8\%$ | **$+1{,}7\%$** | Tak, lecz przewaga spada o ponad połowę |
+| **BTC/USD**, $h=30$ | SVR (historia targetu) | $+1{,}8\%$ | **$+1{,}7\%$** | Tak (na $h=1$ rozbieżność: RW vs SVR) |
+
+: Porównanie deklarowanych w Rozdziale 7 przewag MAPE ze zmianą błędu RMSE z Załącznika A {#tbl-mape-rmse tbl-colwidths="[20,25,14,14,27]"}
+
+Zestawienie to ujawnia trzy prawidłowości:
+
+1. **Zmiana zwycięzcy w połowie zadań.** Według Tabeli 25 (s. 69) w **6 z 12 par wskaźnik–horyzont** model najlepszy według MAPE nie jest najlepszy według RMSE; dla EUR/PLN ($h=1$) i złota ($h=1$) najlepsza w RMSE okazuje się zwykła prognoza naiwna.
+2. **Artefakt asymetrii MAPE.** Jak wykazał [@gneiting2011point], MAPE wywołuje niestandardowy funkcjonał $\mathbb{E}[Y^{-1}]/\mathbb{E}[Y^{-2}]$, mocniej karząc zawyżenia niż zaniżenia i premiując prognozy systematycznie niższe od realizacji. W §7.2.4 (s. 36, Rys. 4) autorzy sami odnotowują, że ścieżka TFT dla USD/PLN ($h=30$) przebiega stale poniżej prognozy naiwnej: w MAPE dawało to $+5{,}1\%$ „poprawy”, lecz w symetrycznym RMSE zaledwie $+1{,}3\%$, a dla XGBoost z predyktorami rzekomy zysk $+3{,}2\%$ zmienia się w stratę $-0{,}1\%$. Podobnie dla VAR/BVAR w kursach walut przewaga kurczy się z $5{,}6\text{–}6{,}1\%$ do $2{,}9\text{–}3{,}3\%$ na próbie zaledwie $N=31$ punktów.
+3. **Brak korekty głównej narracji.** Mimo że modele uczono z symetrycznymi stratami (MSE/MAE), cały Rozdział 7 oraz Tabela zbiorcza 23 (s. 62) nadal eksponują zawyżone różnice procentowe MAPE [@hyndmankoehler2006mase].
+
+# Nierozwiązane deficyty: istotność statystyczna, zmienność i literatura
+
+## Odmowa wykonania testów istotności i przyznanie do podglądania okresów oceny
+
+W odpowiedzi na Uwagę 45 i w Załączniku C.2 (s. 74) potwierdzono, że skrypt `run_eval.ps1` zapisał prognozy każdego modelu we wszystkich momentach testowych. Wyliczenie na gotowych szeregach błędów statystyki Diebolda–Mariano z korektą HLN dla nakładających się błędów $\text{MA}(h-1)$ [@dieboldmariano1995; @harveyleybournenewbold1997], testu Clarka–Westa [@clarkwest2007] czy Zbioru Ufności Modeli [@hansen2011mcs] nie wymaga retreningu i trwa sekundy. Bez tych testów czytelnik nie widzi, że poprawa $\Delta\text{RMSE}=+1{,}7\%$ na 549 nakładających się oknach 30-dniowych BTC ($\approx 18{,}3$ rozłącznych odcinków miesięcznych) czy $+2{,}9\%$ na 31 obserwacjach FX przy przesianiu 190 wariantów [@white2000rc; @romanowolf2005] mieści się głęboko w przedziale szumu losowego.
+
+Co więcej, uzasadniając brak testu DM w Uwadze 43 (PDF 1, s. 15), zespół SGH napisał: *„Wykonanie ich obecnie na wynikach wstępnej kalibracji, **przy okresach oceny częściowo wykorzystanych podczas rozwoju modeli**, nie dałoby miarodajnych wniosków”*. W wersji 1.0 (§5.1, s. 9) zapewniano, że poza obligacjami zbiór testowy (15%) służył wyłącznie do oceny końcowej. Deklaracja z Uwagi 43 oznacza, że czystość próby *out-of-sample* mogła zostać naruszona również dla pozostałych wskaźników.
+
+## Weryfikacja tabel zmienności (Tab. 17, 19, 21): brak przewagi nad GARCH(1,1) w RMSE
+
+Sztandarową tezą raportu v2.0 (§1, §7.9.1) pozostaje przewaga modeli GARCH nad 5-dniową średnią kwadratów zwrotów w 19 z 20 konfiguracji wg miary MAE na $r_t^2$. Ponieważ MAE na zaszumionym proxy $r_t^2$ daje niespójny ranking [@andersenbollerslev1998; @hansenlunde2006jbes], a MSE/RMSE należy obok QLIKE do klasy funkcji spójnych [@patton2011qlike], w Tabeli 3 przeliczono bezpośrednio z Tabel 17, 19 i 21 raportu v2.0 relację modeli złożonych względem obecnego tam standardowego **GARCH(1,1)** [@bollerslev1986garch; @hansenlunde2005].
+
+| Aktywo i horyzont | GARCH(1,1) RMSE | EGARCH RMSE ($\Delta$) | GJR-GARCH RMSE ($\Delta$) | GARCH-MIDAS RMSE ($\Delta$) | Wniosek wg spójnej miary RMSE |
+|---|---:|---:|---:|---:|---|
+| **WIG20**, $h=1$ (Tab. 17) | 3,159 | 3,127 ($+1{,}01\%$) | **3,125** ($+1{,}08\%$) | — | Niewielka przewaga asymetrii ($\sim 1\%$) |
+| **WIG20**, $h=30$ (Tab. 17) | **3,217** | 3,227 (**$-0{,}31\%$**) | 3,230 (**$-0{,}40\%$**) | — | **Wygrywa prosty GARCH(1,1)** (odwrócenie MAE!) |
+| **Ropa**, $h=1$ (Tab. 19) | **15,994** | 16,302 (**$-1{,}93\%$**) | 16,209 (**$-1{,}34\%$**) | 16,065 (**$-0{,}44\%$**) | **Wygrywa prosty GARCH(1,1)** ze wszystkimi modelami |
+| **Ropa**, $h=30$ (Tab. 19) | 18,128 | **17,623** ($+2{,}79\%$) | 18,126 ($+0{,}01\%$) | 18,580 (**$-2{,}49\%$**) | GARCH-MIDAS przegrywa z GARCH(1,1) w MAE i RMSE |
+| **Złoto**, $h=1$ (Tab. 21) | 5,123 | **5,101** ($+0{,}43\%$) | 5,103 ($+0{,}39\%$) | — | Różnica poniżej $0{,}5\%$ |
+| **Złoto**, $h=30$ (Tab. 21) | 5,216 | 5,215 ($+0{,}02\%$) | **5,210** ($+0{,}12\%$) | — | Praktyczny remis z GARCH(1,1) ($\le 0{,}12\%$) |
+
+: Porównanie modeli asymetrycznych i GARCH-MIDAS ze standardowym GARCH(1,1) wg RMSE z Tabel 17, 19 i 21 raportu SGH v2.0 {#tbl-zmiennosc tbl-colwidths="[20,14,16,16,16,18]"}
+
+Tabela 3 dowodzi, że 14–15% „poprawy” zmienności było wyłącznie efektem słabego benchmarku (5-dniowej średniej ruchomej) oraz niespójnej miary MAE: w RMSE na WIG20 ($h=30$) i ropie ($h=1$) wygrywa najprostszy GARCH(1,1), a GARCH-MIDAS przegrywa z nim na obu horyzontach ropy.
+
+## Zamknięte koło wokół literatury przedmiotu (Uwagi 7, 13, 122)
+
+W Uwadze 122 (s. 39) odmówiono dodania selektywnej bibliografii metodologicznej, odsyłając do raportu 1.1, po czym w Uwagach 7 i 13 (s. 3–6) uznano raport 1.1 za niezobowiązujący przegląd, z którego nie trzeba wdrażać modeli dziedzinowych. W efekcie pominięto kluczowe konstrukcje literaturowe (regułę Taylora z wygładzaniem [@taylor1993; @claridagaligertler2000], modele hazardu [@hamiltonjorda2002], AFNS [@christensendieboldrudebusch2011afns], HAR-RV [@corsi2009har], fundamenty rynku ropy [@baumeisterkilian2012] oraz czynniki on-chain kryptowalut [@liutsyvinski2021]), a metody przywoływane z nazwy w v2.0 zastosowano z błędami opisanymi poniżej.
+
+# Siedem nowych błędów i sprzeczności ujawnionych w wersji 2.0
+
+Analiza nowych fragmentów raportu v2.0 oraz Załączników B–C ujawnia siedem nieprawidłowości niewidocznych w wersji 1.0 (Tabela 4).
+
+| Kod | Lokalizacja w v2.0 / odpowiedziach | Istota błędu lub wewnętrznej sprzeczności |
+|---|---|---|
+| **N1** | Tab. 4 (s. 14) vs Tab. 5 (s. 19) vs Rys. 7 (s. 46) | **Trzy wykluczające się definicje próby obligacji:** 19 momentów (2023–2026) w Tab. 4, krok 1 sesji ($\Rightarrow 567$ momentów) w Tab. 5 oraz **1 911 momentów od końca 2018 r.** na Rysunku 7. |
+| **N2** | Tab. 14 (s. 45) i §7.4.8 (s. 46) vs v1.0 (s. 30–31) | **Nieudokumentowana zmiana liczb obligacyjnych:** korekta wszystkich 4 wartości `RMSE modelu` w Tab. 14 oraz spadek korelacji $|\Delta\beta_0|$ z błędem krzywej z $0{,}75$ do $0{,}55$ bez wzmianki w odpowiedziach. |
+| **N3** | §7.4.2 (s. 43) vs v1.0 (s. 28) | **Cicha naprawa błędu w modelu Nelsona–Siegela:** maksimum krzywizny dla $\lambda=0{,}602$ zmieniono z błędnego $1{,}66$ roku ($1/\lambda$) na $2{,}98$ roku ($1{,}7933/\lambda$) bez uzasadnienia skali $\lambda$. |
+| **N4** | Załącznik B, Tab. 26 (s. 70–72) | **Mieszanie transformacji celu (`log-zwrot` na $h=1$, `poziom` na $h=30$)** w tym samym modelu XGBoost/SVR wskutek wyboru transformacji na niestacjonarnym zbiorze walidacyjnym. |
+| **N5** | Załącznik C.1 (s. 73) vs Rozdz. 6 (§6.6, s. 29) | **Rozdwojenie R vs Python bez weryfikacji:** wyniki lokalne FX i NBP wyliczono w R, a do `pko-fr` przekazano odrębny kod w Pythonie bez potwierdzenia równoważności liczbowej. |
+| **N6** | Tab. 7 (s. 26–29) oraz Uwagi 60 i 68 (s. 20, 22) | **Ciche usunięcie 4 modeli `stopa_kier_12m_*`**, brak jakichkolwiek predyktorów w przekazanych modelach ML dla FX (`fx_*`), brak modeli WIG20 na GCP i nieznane mapowanie `Bonds_3y/5y/6y`. |
+| **N7** | §7.2.3 (s. 35), §7.9.3 (s. 64), §7.3.2 (s. 38) | **Niewłaściwe odniesienie testu Clarka–Westa do MAPE i BVAR** oraz pozostawienie roboczej instrukcji redakcyjnej wewnątrz §7.3.2 i brak wyróżnienia zmian (Uwagi 97, 110). |
+
+: Nowe błędy, sprzeczności i luki ujawnione w wersji 2.0 raportu SGH {#tbl-nowe-bledy tbl-colwidths="[10,30,60]"}
+
+1. **N1 — Trójstronna sprzeczność próby obligacyjnej.** Tabela 4 (s. 14) podaje dla obligacji zbiór testowy `23.05.2023–28.08.2026` ($n=817$) i **19 momentów prognozy**, Tabela 5 (s. 19) i §7.4.4 deklarują **krok 1 obserwacji** (co daje $817-250=567$ momentów), natomiast nowy Rysunek 7 (s. 46) nosi podtytuł **„1 911 momentów prognozy”** i pokazuje prognozy już z grudnia 2018 r. Dowodzi to, że część obligacyjna nie stosowała wspólnego podziału 70/15/15 z Tabeli 4, lecz ok. 7,5-letnie okno obejmujące łącznie walidację i test.
+2. **N2 — Cicha zmiana wyników w Tabeli 14 i §7.4.8.** Między v1.0 a v2.0 zmieniono wszystkie cztery wartości `RMSE modelu` w Tabeli 14 (np. `0–2Y`: z `2,04` na `2,005`, tj. z $+12{,}5\%$ na $+14{,}39\%$; `2–5Y`: z `5,93` na `5,859`) przy niezmienionym `RMSE RW`, a korelację $|\Delta\beta_0|$ z błędem krzywej obniżono z `0,75` do `0,55` (§7.4.8) bez odnotowania jakichkolwiek przeliczeń obligacji w dokumencie odpowiedzi.
+3. **N3 — Pomyłka rachunkowa przy parametrze $\lambda$ Nelsona–Siegela.** W v1.0 (s. 28) dla $\lambda=0{,}602$ podano maksimum krzywizny w punkcie **1,66 roku** (błędnie licząc $1/\lambda$ zamiast rozwiązania równania ekstremum $\lambda\tau^*\approx 1{,}7933$). W v2.0 (s. 43) wartość tę po cichu zastąpiono liczbą **2,98 roku**, nadal bez wyjaśnienia odstępstwa od standardu [@dieboldli2006] ($\tau^*\approx 2{,}5$ roku, $\lambda_{\text{rok}}\approx 0{,}7308$).
+4. **N4 — Dobór transformacji stacjonaryzującej na niestacjonarnej walidacji (Tab. 26).** Załącznik B ujawnia, że dla USD/PLN, WIG20, ropy, złota i BTC model XGBoost (oraz SVR dla ropy) prognozował `log-zwrot` na $h=1$, lecz surowy `poziom` na $h=30$, ponieważ transformacja celu była wybierana automatycznie spośród 4 konfiguracji na walidacji z lat 2020–2023. Wybór regresji poziomowej na bocznym/spadkowym oknie walidacyjnym przesądził o załamaniu prognoz na rekordowej hossie lat 2024–2026. Jednocześnie zestaw P01 (EUR/PLN) dowodzi, że dla $h=30$ nawet `XGBoost` uczony na `log-zwrocie` przegrał z RW o $-5{,}8\%$ w RMSE.
+5. **N5 — Podwójny kod R vs Python bez testu zgodności (Załącznik C.1).** Wszystkie wyniki lokalne modeli `ARIMA`, `VAR`, `BVAR` oraz `logit/probit/ordered` dla FX i stopy NBP wyliczono w **R** (`forecast`, `vars`, `MASS`), a do infrastruktury `pko-fr` napisano od nowa klasy w **Pythonie**. Ponieważ w §6.6 wycofano potwierdzenie zgodności liczbowej i podmieniono ropę WTI na Brent, jedyne dodatnie wyniki poziomów FX (`VAR/BVAR` na $h=30$) nie mają potwierdzonego odpowiednika w kodzie przekazanym Bankowi.
+6. **N6 — Braki w Tabeli 7 i niewyjaśnione identyfikatory na GCP.** Z Tabeli 7 (s. 28) po cichu usunięto 4 modele `stopa_kier_12m_*` obecne w v1.0 jako „zaliczone”; przekazane modele ML dla FX (`fx_*`) nie zawierają żadnych predyktorów poza opóźnieniami kursu; dla WIG20 nie przekazano żadnego modelu; rodziny `VAR/BVAR`, `GARCH` i `ARIMA` nie mają eksportu ONNX; a w Uwagach 60 i 68 autorzy przyznają, że znaczenie i mapowanie tenorów `Bonds_3y/5y/6y` na GCP *„wymaga jeszcze potwierdzenia technicznego”*.
+7. **N7 — Nieścisłość wokół testu Clarka–Westa i niedoróbki redakcyjne.** Powołanie się na test Clarka–Westa [@clarkwest2007] przy omawianiu różnic **MAPE** oraz regularyzowanego **BVAR** (§7.2.3, §7.9.3, Uwaga 16) pomija fakt, że korekta CW dotyczy wyłącznie kwadratowej straty MSPE w nieograniczonych modelach zagnieżdżonych, a przy ściąganiu bayesowskim (prior Minnesota [@litterman1986bvar]) zawyża rozmiar testu — właściwsze są testy warunkowe [@giacominiwhite2006] lub procedury SPA/MCS [@hansen2005spa; @hansen2011mcs]. Ponadto w §7.3.2 (s. 38) pozostawiono wewnętrzną instrukcję redakcyjną (*„tabela 10 powinna zawierać wyłącznie wyniki...”*) i pominięto wymagane wyróżnienie zmian oraz listę autorów (Uwagi 97, 110).
+
+# Warunki brzegowe odbioru i bramki przed etapem 2027
+
+Wobec braku zatwierdzonego planu na 2027 r. (§1, §8) rekomenduje się rozdzielenie czynności wymaganych **niezwłocznie na już wygenerowanych plikach** (W1–W3) od twardych bramek wejściowych kolejnego etapu (W4–W6, Tabela 5).
+
+| Kod | Wymóg merytoryczno-odbiorowy | Tryb egzekucji |
+|---|---|---|
+| **W1** | **Testy istotności na zapisanych prognozach z zad. 1.4:** dopisanie do Załącznika A statystyk i $p$-wartości DM–HLN (pasmo $h-1$) na błędach kwadratowych oraz Clarka–Westa dla VAR wobec RW, wraz z wyjaśnieniem, które zbiory testowe były podglądane przy budowie modeli (Uwaga 43). | **Niezwłocznie** (z plików `run_eval.ps1`, bez retreningu). |
+| **W2** | **Korekta oceny zmienności (QLIKE + benchmark GARCH(1,1)):** wyliczenie straty QLIKE [@patton2011qlike] na zapisanych prognozach wariancji WIG20, ropy i złota oraz odniesienie wyników bezpośrednio do GARCH(1,1). | **Niezwłocznie** (z zapisanych prognoz zmienności). |
+| **W3** | **Weryfikacja równoważności R ↔ Python i porządek w Tabeli 7:** test zgodności 1:1 między kodem R a klasami Python w `pko-fr` na wspólnej próbie, publikacja macierzy pomyłek $3\times 3$ dla RPP, wyjaśnienie zmiany liczb w Tab. 14 i próby Rys. 7 oraz mapowania `Bonds_3y/5y/6y` (Uwagi 60, 68). | **Przed odbiorem końcowym integracji.** |
+| **W4** | **Zamrożony protokół walidacyjny na 2027 r.:** zakaz dobierania surowego poziomu zamiast zwrotów na walidacji dla drzew/SVR, przyjęcie RMSE/MASE dla poziomów, QLIKE dla zmienności i RPS [@epstein1969rps] dla RPP, z kontrolą wielokrotności MCS / Romano–Wolf [@romanowolf2005; @hansen2011mcs]. | **Bramka otwarcia planu 2027.** |
+| **W5** | **Walidacja *out-of-time* na nowych danych:** ocena zamrożonych modeli BTC po `31.03.2025` (z ablacją cech on-chain [@liutsyvinski2021]) oraz zamrożonego filtra $\beta_1$ obligacji na nietkniętym oknie wraz z tabelą RMSE w pb dla tenorów 2Y, 5Y, 7Y i 10Y wg [@dieboldli2006]. | **Etap kalibracyjny 2027.** |
+| **W6** | **Ścieżka ONNX i benchmark wydajnościowy (CPU / CUDA / MPS):** eksport równań `ARIMA/VAR/BVAR` do ONNX oraz tabela czasów treningu i pojedynczej inferencji na sprzęcie bankowym i GCP (Uwagi 88–91). | **Etap kalibracyjny 2027.** |
+
+: Rekomendowane warunki odbiorowe i bramki metodologiczne projektu {#tbl-warunki tbl-colwidths="[10,64,26]"}
+
+# Bibliografia {.unnumbered}
