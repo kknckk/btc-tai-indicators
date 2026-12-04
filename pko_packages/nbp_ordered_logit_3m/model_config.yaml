@@ -1,0 +1,38 @@
+model_id: nbp_ordered_logit_3m
+family: OrderedForecaster (logit)
+asset: NBP Reference Rate
+horizon: 3m
+target_kind: level_anchored_discrete
+anchor_feature: rate_now
+feature_columns:
+- rate_now
+- rate_l1
+- rate_l3
+- cpi_yoy
+- cpi_l1
+- pmi
+- pmi_l1
+calibration: 5-class discrete probability distribution (exact RPS)
+runtime_provider: CPUExecutionProvider
+onnx_inputs:
+- name: exog
+  shape:
+  - batch
+  - 7
+  type: tensor(float)
+- name: anchor_rate
+  shape:
+  - batch
+  - 1
+  type: tensor(float)
+onnx_outputs:
+- name: rate_pred
+  shape:
+  - batch
+  - 1
+  type: tensor(float)
+- name: class_probs
+  shape:
+  - batch
+  - Subclass_probs_dim_1
+  type: tensor(float)

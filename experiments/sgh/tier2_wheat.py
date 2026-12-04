@@ -13,7 +13,8 @@ from sklearn.linear_model import Ridge
 from statsmodels.tsa.arima.model import ARIMA
 from statsmodels.tsa.statespace.sarimax import SARIMAX
 
-from experiments.sgh.tier1_wheat import LSTMLevelForecaster, _split_train_val, _val_mse
+from experiments.sgh.tier1_wheat import ArimaLevelForecaster, LSTMLevelForecaster, _split_train_val, _val_mse
+from experiments.sgh.tier1_wig20 import _is_log_return_target
 from experiments.sgh.tier2_eurpln import _WindowTrainer
 from experiments.sgh.wheat_panel import PRICE_COL
 
@@ -124,7 +125,7 @@ class SarimaLevelCore:
 
 
 class SarimaLSTMForecaster:
-    """SARIMA h-step level + LSTM on tabular features → Ridge stack (validation only)."""
+    """SARIMA/ARIMA h-step + LSTM on tabular features → Ridge stack (validation only)."""
 
     def __init__(self, cfg: dict, seed: int, horizon: int, price_col: str) -> None:
         self.cfg = cfg
@@ -135,29 +136,27 @@ class SarimaLSTMForecaster:
         lstm_cfg = dict(cfg.get("lstm", {}))
         lstm_cfg["val_frac"] = self.val_frac
         self._lstm = LSTMLevelForecaster(lstm_cfg, seed, price_col)
-        raw_o = cfg.get("order_grid", [(1, 0, 1), (2, 0, 1), (1, 0, 2)])
-        raw_s = cfg.get("seasonal_grid", [(0, 0, 0, 0), (1, 0, 1, 5), (1, 0, 1, 21)])
-        self._sarima = SarimaLevelCore(
-            price_col=price_col,
-            horizon=horizon,
-            val_frac=self.val_frac,
-            min_hist=int(cfg.get("min_hist", 60)),
-            order_grid=[tuple(o) for o in raw_o],
-            seasonal_grid=[tuple(s) for s in raw_s],
+        raw_o = cfg.get("order_grid", [(1, 0, 1), (2, 0, 1), (1, 0, 0)])
+        self._arima = ArimaLevelForecaster(
+            price_col,
+            horizon,
+            {"order_grid": [list(o) for o in raw_o], "val_frac": self.val_frac, "min_hist": int(cfg.get("min_hist", 60))},
         )
         self._meta: Ridge | None = None
         self._diag: dict = {}
+        self._is_log_return: bool = False
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> SarimaLSTMForecaster:
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         m = y.notna() & X.notna().all(axis=1)
         Xf, yf = X.loc[m], y.loc[m]
         tr_sl, va_sl = _split_train_val(len(Xf), self.val_frac)
         X_va, y_va = Xf.iloc[va_sl], yf.iloc[va_sl]
 
-        self._sarima.fit(Xf, yf)
+        self._arima.fit(Xf, yf)
         self._lstm.fit(Xf, yf)
 
-        stack_va = np.column_stack([self._sarima.predict_slice(X_va), self._lstm.predict(X_va)])
+        stack_va = np.column_stack([self._arima.predict(X_va), self._lstm.predict(X_va)])
         ok = np.isfinite(stack_va).all(axis=1) & y_va.notna().to_numpy()
         self._meta = Ridge(alpha=float(self.cfg.get("ridge_alpha", 1.0)))
         if ok.sum() < 5:
@@ -166,18 +165,21 @@ class SarimaLSTMForecaster:
             return self
         self._meta.fit(stack_va[ok], y_va.to_numpy()[ok])
         self._diag = {
-            "order": list(self._sarima._order),
-            "seasonal_order": list(self._sarima._seasonal),
             "val_mse": _val_mse(y_va, self._meta.predict(stack_va)),
         }
         return self
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         assert self._meta is not None
-        stack = np.column_stack([self._sarima.predict_slice(X), self._lstm.predict(X)])
+        Xc = X.ffill().bfill().fillna(0.0)
+        stack = np.column_stack([self._arima.predict(Xc), self._lstm.predict(Xc)])
         pred = self._meta.predict(stack)
-        spot = X[self.price_col].to_numpy(dtype=float)
-        return np.where(np.isfinite(pred), pred, spot)
+        fallback = (
+            np.zeros(len(X), dtype=float)
+            if self._is_log_return
+            else X[self.price_col].to_numpy(dtype=float)
+        )
+        return np.where(np.isfinite(pred), pred, fallback)
 
     def diagnostics(self) -> dict:
         return {"model": "sarima_lstm", **self._diag}
@@ -203,6 +205,7 @@ class FEDformerForecaster:
         self._cols: list[str] = []
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> FEDformerForecaster:
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         m = y.notna() & X.notna().all(axis=1)
         Xf, yf = X.loc[m], y.loc[m]
         prefer = [c for c in Xf.columns if c.startswith(("fourier_", "emd_"))]
@@ -225,9 +228,14 @@ class FEDformerForecaster:
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         assert self._trainer is not None
-        pred = self._trainer.predict_arrays(X[self._cols].to_numpy(dtype=float))
-        spot = X[self.price_col].to_numpy(dtype=float)
-        return np.where(np.isfinite(pred), pred, spot)
+        Xc = X[self._cols].ffill().bfill().fillna(0.0)
+        pred = self._trainer.predict_arrays(Xc.to_numpy(dtype=float))
+        fallback = (
+            np.zeros(len(X), dtype=float)
+            if getattr(self, "_is_log_return", False)
+            else X[self.price_col].to_numpy(dtype=float)
+        )
+        return np.where(np.isfinite(pred), pred, fallback)
 
     def diagnostics(self) -> dict:
         return {"model": "fedformer", "window": self.window, "d_model": self.d_model}
@@ -252,18 +260,20 @@ class GWRFRForecaster:
     def _temporal_weights(self, n: int, bandwidth: float) -> np.ndarray:
         age = np.arange(n, dtype=float)
         age = (n - 1) - age
-        return np.exp(-0.5 * (age / bandwidth) ** 2)
+        return np.maximum(np.exp(-0.5 * np.minimum((age / bandwidth) ** 2, 500.0)), 1e-12)
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> GWRFRForecaster:
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         m = y.notna() & X.notna().all(axis=1)
         Xf, yf = X.loc[m], y.loc[m]
         self._cols = _ml_feature_cols(Xf)
         tr_sl, va_sl = _split_train_val(len(Xf), self.val_frac)
+        X_tr_df, y_tr_s = Xf.iloc[tr_sl], yf.iloc[tr_sl]
         X_va, y_va = Xf.iloc[va_sl], yf.iloc[va_sl]
 
         best = (float("inf"), self.bw_grid[0], self.n_estimators_grid[0], self.max_depth_grid[0])
         for bw in self.bw_grid:
-            w_full = self._temporal_weights(len(Xf), bw)
+            w_tr = self._temporal_weights(len(X_tr_df), bw)
             for n_est in self.n_estimators_grid:
                 for depth in self.max_depth_grid:
                     model = RandomForestRegressor(
@@ -274,9 +284,9 @@ class GWRFRForecaster:
                         n_jobs=1,
                     )
                     model.fit(
-                        Xf.iloc[tr_sl][self._cols].fillna(0.0),
-                        yf.iloc[tr_sl],
-                        sample_weight=w_full[tr_sl],
+                        X_tr_df[self._cols].fillna(0.0),
+                        y_tr_s,
+                        sample_weight=w_tr,
                     )
                     pred = model.predict(X_va[self._cols].fillna(0.0))
                     mse = _val_mse(y_va, pred)
@@ -298,9 +308,13 @@ class GWRFRForecaster:
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         assert self._model is not None
-        pred = self._model.predict(X[self._cols].fillna(0.0))
-        spot = X[self.price_col].to_numpy(dtype=float)
-        return np.where(np.isfinite(pred), pred, spot)
+        pred = self._model.predict(X[self._cols].ffill().bfill().fillna(0.0))
+        fallback = (
+            np.zeros(len(X), dtype=float)
+            if getattr(self, "_is_log_return", False)
+            else X[self.price_col].to_numpy(dtype=float)
+        )
+        return np.where(np.isfinite(pred), pred, fallback)
 
     def diagnostics(self) -> dict:
         return {"model": "gwrfr", "bandwidth": self._bw, **self._params}

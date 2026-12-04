@@ -1,0 +1,18 @@
+{
+  "model_id": "btc_xgboost_tai_anchor_7d",
+  "family": "XGBoost + Anchor Exp Fusion",
+  "asset": "BTC/USD Price",
+  "horizon": "7d",
+  "anchor_feature": "PriceUSD",
+  "n_parity_rows": 25,
+  "max_abs_diff": 0.0,
+  "max_rel_diff": 0.0,
+  "onnx_size_kb": 3.19,
+  "fit_ms_cpu": 7.84,
+  "fit_ms_mps": null,
+  "py_infer_us_b1": 308.21,
+  "ort_infer_us_b1": 3.12,
+  "ort_infer_us_b256": 7.54,
+  "speedup_b1_x": 98.63,
+  "status": "PASSED"
+}

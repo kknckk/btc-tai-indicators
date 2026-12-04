@@ -1,0 +1,38 @@
+model_id: gold_ar_garch_anchor_30d
+family: AR-Return Ridge + Anchor Exp
+asset: Gold Spot (USD/oz)
+horizon: 30d
+target_kind: level_via_log_return_anchor
+anchor_feature: gold
+feature_columns:
+- gold_l1
+- gold_l2
+- gold_l5
+- gold_l21
+- gold_ma5
+- gold_ma21
+- gold_vol21
+calibration: Vol-Scaled ACI (GARCH(1,1) scale, gamma/30)
+runtime_provider: CPUExecutionProvider
+onnx_inputs:
+- name: features
+  shape:
+  - null
+  - 7
+  type: tensor(float)
+- name: anchor
+  shape:
+  - null
+  - 1
+  type: tensor(float)
+onnx_outputs:
+- name: level_pred
+  shape:
+  - null
+  - 1
+  type: tensor(float)
+- name: logret_pred
+  shape:
+  - null
+  - 1
+  type: tensor(float)

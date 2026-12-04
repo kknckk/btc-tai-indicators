@@ -1,0 +1,24 @@
+model_id: btc_har_rv_vol_7d
+family: HarRV (Corsi 2009)
+asset: BTC/USD Realized Variance
+horizon: 7d
+target_kind: variance
+anchor_feature: null
+feature_columns:
+- rv_d
+- rv_w
+- rv_m
+calibration: Vol-targeting allocation (sigma* / sqrt(var_pred))
+runtime_provider: CPUExecutionProvider
+onnx_inputs:
+- name: rv_features
+  shape:
+  - null
+  - 3
+  type: tensor(float)
+onnx_outputs:
+- name: var_pred
+  shape:
+  - null
+  - 1
+  type: tensor(float)

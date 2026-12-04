@@ -1,0 +1,18 @@
+{
+  "model_id": "btc_gjr_garch_vol_1d",
+  "family": "GJR-GARCH(1,1,1)-t",
+  "asset": "BTC/USD Conditional Variance",
+  "horizon": "1d",
+  "anchor_feature": null,
+  "n_parity_rows": 20,
+  "max_abs_diff": 1.7939286438718033e-10,
+  "max_rel_diff": 2.887367700708708e-07,
+  "onnx_size_kb": 1.48,
+  "fit_ms_cpu": 13.42,
+  "fit_ms_mps": null,
+  "py_infer_us_b1": 677.67,
+  "ort_infer_us_b1": 2285.46,
+  "ort_infer_us_b256": 14453.44,
+  "speedup_b1_x": 0.3,
+  "status": "PASSED"
+}

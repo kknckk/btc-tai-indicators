@@ -224,6 +224,69 @@ class PCACurveForecaster:
         return {"model": "pca_curve", "target": self.target_col, "horizon": self.horizon}
 
 
+def _fit_ridge_var_weights(
+    e_vals: np.ndarray, p: int, alpha: float, x_vals: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Fit multivariate Ridge-VAR(p) (or OLS when alpha~1e-8) in one vectorized solve."""
+    n, k = e_vals.shape
+    if n < p + 8:
+        return None
+    lag_e = np.hstack([e_vals[p - p_off : n - p_off] for p_off in range(p, 0, -1)])
+    if x_vals is not None:
+        lag_x = np.hstack([x_vals[p - p_off : n - p_off] for p_off in range(p, 0, -1)])
+        Z = np.hstack([lag_e, lag_x])
+    else:
+        Z = lag_e
+    Y = e_vals[p:]
+    m = np.isfinite(Z).all(axis=1) & np.isfinite(Y).all(axis=1)
+    if m.sum() < 8:
+        return None
+    ridge = Ridge(alpha=float(alpha), fit_intercept=True)
+    ridge.fit(Z[m], Y[m])
+    W = np.atleast_2d(ridge.coef_)  # (k, dim)
+    b = np.atleast_1d(ridge.intercept_).reshape(1, k)
+    return W, b
+
+
+def _project_ridge_var_batch(
+    e_all: np.ndarray,
+    p: int,
+    horizon: int,
+    W: np.ndarray,
+    b: np.ndarray,
+    start_pos: int,
+    x_all: np.ndarray | None = None,
+) -> np.ndarray:
+    """Vectorized h-step-ahead factor projection for all origins idx in [start_pos .. len(e_all)-1]."""
+    n, k = e_all.shape
+    m_out = n - start_pos
+    out = np.full((m_out, k), np.nan, dtype=float)
+    valid_start = max(start_pos, p - 1)
+    if valid_start >= n:
+        return out
+    # For origin idx, history <= idx ends at idx, so last p lags are [idx-p+1 .. idx]
+    rows_e = np.hstack([e_all[valid_start - p + 1 + j : n - p + 1 + j] for j in range(p)])
+    state_e = rows_e.copy()
+    if x_all is not None:
+        q = x_all.shape[1]
+        rows_x = np.hstack([x_all[valid_start - p + 1 + j : n - p + 1 + j] for j in range(p)])
+        state_x = rows_x.copy()
+        last_x = x_all[valid_start:n]
+    else:
+        state_x = None
+        last_x = None
+
+    nxt = state_e[:, -k:]
+    for _ in range(max(1, horizon)):
+        state = np.hstack([state_e, state_x]) if state_x is not None else state_e
+        nxt = state @ W.T + b
+        state_e = np.hstack([state_e[:, k:], nxt]) if p > 1 else nxt
+        if state_x is not None and last_x is not None:
+            state_x = np.hstack([state_x[:, q:], last_x]) if p > 1 else last_x
+    out[valid_start - start_pos :] = nxt
+    return out
+
+
 @dataclass
 class VARFactorsForecaster:
     horizon: int
@@ -232,7 +295,9 @@ class VARFactorsForecaster:
     p_grid: tuple[int, ...] = (1, 2, 3, 4)
     ns_lambda: float = 0.07
     _p: int = field(default=2, init=False)
-    _hist: pd.DataFrame = field(default_factory=pd.DataFrame, init=False)
+    _W: np.ndarray | None = field(default=None, init=False, repr=False)
+    _b: np.ndarray | None = field(default=None, init=False, repr=False)
+    _tail: np.ndarray | None = field(default=None, init=False, repr=False)
 
     def _maturity(self) -> float:
         return float(MATURITY_YEARS[self.target_col])
@@ -241,31 +306,45 @@ class VARFactorsForecaster:
         endog = _endog_factors(X).dropna()
         common = endog.index.intersection(y.dropna().index)
         endog, y = endog.loc[common], y.loc[common]
-        self._p, _ = _grid_search_var(
-            endog,
-            y,
-            self.horizon,
-            self.val_frac,
-            self.p_grid,
-            _var_forecast,
-            self._maturity(),
-            self.ns_lambda,
-        )
-        self._hist = endog
+        e_vals = endog.to_numpy(dtype=float)
+        n = len(e_vals)
+        cut = max(30, int(n * (1.0 - self.val_frac)))
+        if cut >= n - 10:
+            cut = n // 2
+        load_row = _ns_loadings(np.array([self._maturity()]), self.ns_lambda)[0]
+        best = (float("inf"), self.p_grid[0])
+        for p in self.p_grid:
+            wb = _fit_ridge_var_weights(e_vals[:cut], p, alpha=1e-6)
+            if wb is None:
+                continue
+            fac_va = _project_ridge_var_batch(e_vals, p, self.horizon, wb[0], wb[1], cut)
+            preds = fac_va @ load_row
+            mse = _level_mse(y.iloc[cut:], preds)
+            if mse < best[0]:
+                best = (mse, p)
+        self._p = int(best[1])
+        wb_full = _fit_ridge_var_weights(e_vals, self._p, alpha=1e-6)
+        if wb_full is not None:
+            self._W, self._b = wb_full
+        k_tail = max(0, self._p - 1)
+        self._tail = e_vals[-k_tail:].copy() if k_tail > 0 and len(e_vals) >= k_tail else None
         return self
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
-        out = np.full(len(X), np.nan)
-        mat = self._maturity()
-        for j, idx in enumerate(X.index):
-            ex = _endog_factors(X.loc[[idx]])
-            hist = pd.concat([self._hist, ex]).drop_duplicates()
-            fac_h = _var_forecast(hist, self._p, self.horizon)
-            if fac_h is None:
-                out[j] = float(X.loc[idx, self.target_col])
-            else:
-                out[j] = _factor_level_pred(fac_h, mat, self.ns_lambda)
-        return out
+        spot = X[self.target_col].to_numpy(dtype=float)
+        if self._W is None or self._b is None or len(X) == 0:
+            return spot
+        ex = _endog_factors(X).ffill().bfill().fillna(0.0).to_numpy(dtype=float)
+        if self._tail is not None and len(self._tail) > 0:
+            cat = np.vstack([self._tail, ex])
+            start = len(self._tail)
+        else:
+            cat = ex
+            start = 0
+        fac_h = _project_ridge_var_batch(cat, self._p, self.horizon, self._W, self._b, start)
+        load_row = _ns_loadings(np.array([self._maturity()]), self.ns_lambda)[0]
+        preds = fac_h @ load_row
+        return np.where(np.isfinite(preds), preds, spot)
 
     def diagnostics(self) -> dict:
         return {"model": "var", "p": self._p, "target": self.target_col, "horizon": self.horizon}
@@ -281,7 +360,9 @@ class BVARFactorsForecaster:
     ns_lambda: float = 0.07
     _p: int = field(default=2, init=False)
     _alpha: float = field(default=1.0, init=False)
-    _hist: pd.DataFrame = field(default_factory=pd.DataFrame, init=False)
+    _W: np.ndarray | None = field(default=None, init=False, repr=False)
+    _b: np.ndarray | None = field(default=None, init=False, repr=False)
+    _tail: np.ndarray | None = field(default=None, init=False, repr=False)
 
     def _maturity(self) -> float:
         return float(MATURITY_YEARS[self.target_col])
@@ -290,45 +371,46 @@ class BVARFactorsForecaster:
         endog = _endog_factors(X).dropna()
         common = endog.index.intersection(y.dropna().index)
         endog, y = endog.loc[common], y.loc[common]
+        e_vals = endog.to_numpy(dtype=float)
+        n = len(e_vals)
+        cut = max(30, int(n * (1.0 - self.val_frac)))
+        if cut >= n - 10:
+            cut = n // 2
+        load_row = _ns_loadings(np.array([self._maturity()]), self.ns_lambda)[0]
         best = (float("inf"), self.p_grid[0], self.alpha_grid[0])
-        mat = self._maturity()
         for alpha in self.alpha_grid:
             for p in self.p_grid:
-                fn = lambda e, pp, h, a=alpha: _ridge_var_forecast(e, pp, h, a)
-                mse = 0.0
-                n = len(endog)
-                cut = max(30, int(n * (1.0 - self.val_frac)))
-                val_idx = endog.index[cut:]
-                errs: list[float] = []
-                for idx in val_idx:
-                    hist = endog.loc[endog.index <= idx]
-                    fac_h = fn(hist, p, self.horizon)
-                    if fac_h is None:
-                        continue
-                    pred = _factor_level_pred(fac_h, mat, self.ns_lambda)
-                    yt = y.loc[idx]
-                    if np.isfinite(yt):
-                        errs.append((pred - yt) ** 2)
-                if errs:
-                    m = float(np.mean(errs))
-                    if m < best[0]:
-                        best = (m, p, alpha)
-        self._p, self._alpha = best[1], best[2]
-        self._hist = endog
+                wb = _fit_ridge_var_weights(e_vals[:cut], p, alpha=float(alpha))
+                if wb is None:
+                    continue
+                fac_va = _project_ridge_var_batch(e_vals, p, self.horizon, wb[0], wb[1], cut)
+                preds = fac_va @ load_row
+                mse = _level_mse(y.iloc[cut:], preds)
+                if mse < best[0]:
+                    best = (mse, p, alpha)
+        self._p, self._alpha = int(best[1]), float(best[2])
+        wb_full = _fit_ridge_var_weights(e_vals, self._p, alpha=self._alpha)
+        if wb_full is not None:
+            self._W, self._b = wb_full
+        k_tail = max(0, self._p - 1)
+        self._tail = e_vals[-k_tail:].copy() if k_tail > 0 and len(e_vals) >= k_tail else None
         return self
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
-        out = np.full(len(X), np.nan)
-        mat = self._maturity()
-        for j, idx in enumerate(X.index):
-            ex = _endog_factors(X.loc[[idx]])
-            hist = pd.concat([self._hist, ex]).drop_duplicates()
-            fac_h = _ridge_var_forecast(hist, self._p, self.horizon, self._alpha)
-            if fac_h is None:
-                out[j] = float(X.loc[idx, self.target_col])
-            else:
-                out[j] = _factor_level_pred(fac_h, mat, self.ns_lambda)
-        return out
+        spot = X[self.target_col].to_numpy(dtype=float)
+        if self._W is None or self._b is None or len(X) == 0:
+            return spot
+        ex = _endog_factors(X).ffill().bfill().fillna(0.0).to_numpy(dtype=float)
+        if self._tail is not None and len(self._tail) > 0:
+            cat = np.vstack([self._tail, ex])
+            start = len(self._tail)
+        else:
+            cat = ex
+            start = 0
+        fac_h = _project_ridge_var_batch(cat, self._p, self.horizon, self._W, self._b, start)
+        load_row = _ns_loadings(np.array([self._maturity()]), self.ns_lambda)[0]
+        preds = fac_h @ load_row
+        return np.where(np.isfinite(preds), preds, spot)
 
     def diagnostics(self) -> dict:
         return {
@@ -350,8 +432,10 @@ class VARXFactorsForecaster:
     ns_lambda: float = 0.07
     _p: int = field(default=2, init=False)
     _alpha: float = field(default=1.0, init=False)
-    _hist_e: pd.DataFrame = field(default_factory=pd.DataFrame, init=False)
-    _hist_x: pd.DataFrame = field(default_factory=pd.DataFrame, init=False)
+    _W: np.ndarray | None = field(default=None, init=False, repr=False)
+    _b: np.ndarray | None = field(default=None, init=False, repr=False)
+    _tail_e: np.ndarray | None = field(default=None, init=False, repr=False)
+    _tail_x: np.ndarray | None = field(default=None, init=False, repr=False)
 
     def _maturity(self) -> float:
         return float(MATURITY_YEARS[self.target_col])
@@ -364,49 +448,55 @@ class VARXFactorsForecaster:
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> VARXFactorsForecaster:
         endog = _endog_factors(X).dropna()
-        exog = self._exog(X).reindex(endog.index).dropna(how="all")
-        common = endog.index.intersection(y.dropna().index).intersection(exog.index)
+        exog = self._exog(X).reindex(endog.index).ffill().bfill().fillna(0.0)
+        common = endog.index.intersection(y.dropna().index)
         endog, exog, y = endog.loc[common], exog.loc[common], y.loc[common]
+        e_vals = endog.to_numpy(dtype=float)
+        x_vals = exog.to_numpy(dtype=float)
+        n = len(e_vals)
+        cut = max(30, int(n * (1.0 - self.val_frac)))
+        if cut >= n - 10:
+            cut = n // 2
+        load_row = _ns_loadings(np.array([self._maturity()]), self.ns_lambda)[0]
         best = (float("inf"), self.p_grid[0], self.alpha_grid[0])
-        mat = self._maturity()
         for alpha in self.alpha_grid:
             for p in self.p_grid:
-                errs: list[float] = []
-                n = len(endog)
-                cut = max(30, int(n * (1.0 - self.val_frac)))
-                for idx in endog.index[cut:]:
-                    hist_e = endog.loc[endog.index <= idx]
-                    hist_x = exog.loc[exog.index <= idx]
-                    fac_h = _varx_forecast(hist_e, hist_x, p, self.horizon, alpha)
-                    if fac_h is None:
-                        continue
-                    pred = _factor_level_pred(fac_h, mat, self.ns_lambda)
-                    yt = y.loc[idx]
-                    if np.isfinite(yt):
-                        errs.append((pred - yt) ** 2)
-                if errs:
-                    m = float(np.mean(errs))
-                    if m < best[0]:
-                        best = (m, p, alpha)
-        self._p, self._alpha = best[1], best[2]
-        self._hist_e = endog
-        self._hist_x = exog
+                wb = _fit_ridge_var_weights(e_vals[:cut], p, alpha=float(alpha), x_vals=x_vals[:cut])
+                if wb is None:
+                    continue
+                fac_va = _project_ridge_var_batch(e_vals, p, self.horizon, wb[0], wb[1], cut, x_all=x_vals)
+                preds = fac_va @ load_row
+                mse = _level_mse(y.iloc[cut:], preds)
+                if mse < best[0]:
+                    best = (mse, p, alpha)
+        self._p, self._alpha = int(best[1]), float(best[2])
+        wb_full = _fit_ridge_var_weights(e_vals, self._p, alpha=self._alpha, x_vals=x_vals)
+        if wb_full is not None:
+            self._W, self._b = wb_full
+        k_tail = max(0, self._p - 1)
+        if k_tail > 0 and len(e_vals) >= k_tail:
+            self._tail_e = e_vals[-k_tail:].copy()
+            self._tail_x = x_vals[-k_tail:].copy()
+        else:
+            self._tail_e, self._tail_x = None, None
         return self
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
-        out = np.full(len(X), np.nan)
-        mat = self._maturity()
-        for j, idx in enumerate(X.index):
-            ex_e = _endog_factors(X.loc[[idx]])
-            ex_x = self._exog(X.loc[[idx]])
-            hist_e = pd.concat([self._hist_e, ex_e]).drop_duplicates()
-            hist_x = pd.concat([self._hist_x, ex_x]).drop_duplicates()
-            fac_h = _varx_forecast(hist_e, hist_x, self._p, self.horizon, self._alpha)
-            if fac_h is None:
-                out[j] = float(X.loc[idx, self.target_col])
-            else:
-                out[j] = _factor_level_pred(fac_h, mat, self.ns_lambda)
-        return out
+        spot = X[self.target_col].to_numpy(dtype=float)
+        if self._W is None or self._b is None or len(X) == 0:
+            return spot
+        ex_e = _endog_factors(X).ffill().bfill().fillna(0.0).to_numpy(dtype=float)
+        ex_x = self._exog(X).ffill().bfill().fillna(0.0).to_numpy(dtype=float)
+        if self._tail_e is not None and self._tail_x is not None and len(self._tail_e) > 0:
+            cat_e = np.vstack([self._tail_e, ex_e])
+            cat_x = np.vstack([self._tail_x, ex_x])
+            start = len(self._tail_e)
+        else:
+            cat_e, cat_x, start = ex_e, ex_x, 0
+        fac_h = _project_ridge_var_batch(cat_e, self._p, self.horizon, self._W, self._b, start, x_all=cat_x)
+        load_row = _ns_loadings(np.array([self._maturity()]), self.ns_lambda)[0]
+        preds = fac_h @ load_row
+        return np.where(np.isfinite(preds), preds, spot)
 
     def diagnostics(self) -> dict:
         return {"model": "varx", "p": self._p, "alpha": self._alpha, "target": self.target_col}
@@ -479,7 +569,9 @@ class AFNSForecaster:
     p_grid: tuple[int, ...] = (1, 2, 3)
     _lam: float = field(default=0.07, init=False)
     _p: int = field(default=2, init=False)
-    _hist: pd.DataFrame = field(default_factory=pd.DataFrame, init=False)
+    _W: np.ndarray | None = field(default=None, init=False, repr=False)
+    _b: np.ndarray | None = field(default=None, init=False, repr=False)
+    _tail: np.ndarray | None = field(default=None, init=False, repr=False)
 
     def _maturity(self) -> float:
         return float(MATURITY_YEARS[self.target_col])
@@ -487,46 +579,50 @@ class AFNSForecaster:
     def fit(self, X: pd.DataFrame, y: pd.Series) -> AFNSForecaster:
         Y = _yield_matrix(X)
         n = len(Y)
-        tr, va = _split_train_val_xy(n, self.val_frac)
+        cut = max(30, int(n * (1.0 - self.val_frac)))
+        if cut >= n - 10:
+            cut = n // 2
         mat = self._maturity()
         best = (float("inf"), self.lambda_grid[0], self.p_grid[0])
         for lam in self.lambda_grid:
             L = _ns_loadings(MATURITIES, lam)
             factors = _extract_factors(Y, L)
-            endog = pd.DataFrame(factors, index=X.index, columns=list(FACTOR_COLS))
+            load_row = _ns_loadings(np.array([mat]), lam)[0]
             for p in self.p_grid:
-                preds = []
-                for i in range(va.start, va.stop):
-                    hist = endog.iloc[: i + 1]
-                    fac_h = _var_forecast(hist, p, self.horizon)
-                    if fac_h is None:
-                        preds.append(np.nan)
-                    else:
-                        preds.append(_factor_level_pred(fac_h, mat, lam))
-                mse = _level_mse(y.iloc[va], np.asarray(preds))
+                wb = _fit_ridge_var_weights(factors[:cut], p, alpha=1e-6)
+                if wb is None:
+                    continue
+                fac_va = _project_ridge_var_batch(factors, p, self.horizon, wb[0], wb[1], cut)
+                preds = fac_va @ load_row
+                mse = _level_mse(y.iloc[cut:], preds)
                 if mse < best[0]:
                     best = (mse, lam, p)
-        self._lam, self._p = best[1], best[2]
+        self._lam, self._p = float(best[1]), int(best[2])
         L = _ns_loadings(MATURITIES, self._lam)
-        factors = _extract_factors(Y, L)
-        self._hist = pd.DataFrame(factors, index=X.index, columns=list(FACTOR_COLS))
+        factors_all = _extract_factors(Y, L)
+        wb_full = _fit_ridge_var_weights(factors_all, self._p, alpha=1e-6)
+        if wb_full is not None:
+            self._W, self._b = wb_full
+        k_tail = max(0, self._p - 1)
+        self._tail = factors_all[-k_tail:].copy() if k_tail > 0 and len(factors_all) >= k_tail else None
         return self
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
-        Y = _yield_matrix(X)
+        spot = X[self.target_col].to_numpy(dtype=float)
+        if self._W is None or self._b is None or len(X) == 0:
+            return spot
+        Y = _yield_matrix(pd.DataFrame(X, index=X.index).ffill().bfill().fillna(0.0))
         L = _ns_loadings(MATURITIES, self._lam)
-        mat = self._maturity()
-        out = np.full(len(X), np.nan)
-        for j, idx in enumerate(X.index):
-            row_factors = _extract_factors(Y[j : j + 1], L)[0]
-            ex = pd.DataFrame([row_factors], index=[idx], columns=list(FACTOR_COLS))
-            hist = pd.concat([self._hist, ex]).drop_duplicates()
-            fac_h = _var_forecast(hist, self._p, self.horizon)
-            if fac_h is None:
-                out[j] = float(X.loc[idx, self.target_col])
-            else:
-                out[j] = _factor_level_pred(fac_h, mat, self._lam)
-        return out
+        fac_x = _extract_factors(Y, L)
+        if self._tail is not None and len(self._tail) > 0:
+            cat = np.vstack([self._tail, fac_x])
+            start = len(self._tail)
+        else:
+            cat, start = fac_x, 0
+        fac_h = _project_ridge_var_batch(cat, self._p, self.horizon, self._W, self._b, start)
+        load_row = _ns_loadings(np.array([self._maturity()]), self._lam)[0]
+        preds = fac_h @ load_row
+        return np.where(np.isfinite(preds), preds, spot)
 
     def diagnostics(self) -> dict:
         return {"model": "afns", "lambda": self._lam, "p": self._p, "target": self.target_col}

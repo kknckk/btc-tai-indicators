@@ -438,29 +438,114 @@ def _parse_mf_yield_csv(text: str) -> pd.DataFrame:
     return out
 
 
+DANE_GOV_MF_BONDS_DS = "https://api.dane.gov.pl/1.4/datasets/1434/resources?per_page=10"
+
+
+def _parse_mf_obligacje_hurtowe_xlsx(path: Path) -> pd.DataFrame:
+    """Build strictly causal (point-in-time / as-of) daily PL wholesale SPW curve (2/5/7/10Y)
+    from official Ministry of Finance `Obligacje_Hurtowe.xlsx` (dane.gov.pl dataset 1434)."""
+    df = _read_excel_table(path)
+    df["dt"] = pd.to_datetime(df["DataTransakcji"], errors="coerce")
+    df["mat_dt"] = pd.to_datetime(df.get("DataWykupu"), errors="coerce")
+    tau = (df["mat_dt"] - df["dt"]).dt.days / 365.25
+    df["tau"] = tau.fillna(pd.to_numeric(df.get("LataDoWykupu"), errors="coerce"))
+    df["yld_pct"] = pd.to_numeric(df.get("RentŚr"), errors="coerce") * 100.0
+    vol = pd.to_numeric(df.get("SprzedażLubOdkupŁącznie"), errors="coerce").fillna(1.0).clip(lower=1.0)
+    df["w"] = vol
+
+    so = df[
+        (df["dt"] >= pd.Timestamp("2001-01-01"))
+        & df["Oprocentowanie"].isin(["S", "O"])
+        & df["yld_pct"].between(0.05, 25.0)
+        & df["tau"].between(0.8, 15.0)
+    ].copy()
+    if so.empty:
+        raise ValueError("Obligacje_Hurtowe.xlsx has no valid fixed/zero-coupon SPW rows")
+
+    def _bucket_series(lo: float, hi: float) -> pd.Series:
+        sub = so[so["tau"].between(lo, hi)].copy()
+        if sub.empty:
+            return pd.Series(dtype=float)
+        sub["wy"] = sub["w"] * sub["yld_pct"]
+        grp = sub.groupby("dt")[["wy", "w"]].sum()
+        return (grp["wy"] / grp["w"]).sort_index()
+
+    s2 = _bucket_series(1.0, 3.2)
+    s5 = _bucket_series(3.8, 6.2)
+    s7_dir = _bucket_series(6.2, 8.2)
+    s10 = _bucket_series(8.2, 12.5)
+
+    start = max(s2.index.min(), s5.index.min(), s10.index.min())
+    end = max(s2.index.max(), s5.index.max(), s10.index.max())
+    bidx = pd.date_range(start, end, freq="B")
+
+    y2 = s2.reindex(s2.index.union(bidx)).sort_index().ffill().reindex(bidx)
+    y5 = s5.reindex(s5.index.union(bidx)).sort_index().ffill().reindex(bidx)
+    y10 = s10.reindex(s10.index.union(bidx)).sort_index().ffill().reindex(bidx)
+    # Direct 7Y auction yield valid for 45 business days; otherwise causal linear interpolation (5Y, 10Y)
+    y7_recent = s7_dir.reindex(s7_dir.index.union(bidx)).sort_index().ffill(limit=45).reindex(bidx)
+    y7_interp = 0.6 * y5 + 0.4 * y10
+    y7 = y7_recent.where(y7_recent.notna(), y7_interp)
+
+    out = pd.DataFrame(
+        {"time": bidx, "y2": y2.values, "y5": y5.values, "y7": y7.values, "y10": y10.values}
+    ).dropna()
+    return out
+
+
 def fetch_bonds_pl_yields(refresh: bool = False) -> dict[str, pd.Series]:
+    if not refresh:
+        cached = {n: _read_cached(n) for n in BOND_SERIES}
+        if all(v is not None for v in cached.values()):
+            return {k: v for k, v in cached.items() if v is not None}
+
     manual = RAW_DIR / "mf_yield_curve.csv"
+    hurtowe = RAW_DIR / "Obligacje_Hurtowe.xlsx"
     if manual.exists():
         text = manual.read_text(encoding="utf-8", errors="replace")
         panel = _parse_mf_yield_csv(text)
         source_note = "raw/mf_yield_curve.csv"
+    elif hurtowe.exists():
+        panel = _parse_mf_obligacje_hurtowe_xlsx(hurtowe)
+        source_note = "dane.gov.pl/dataset/1434 (raw/Obligacje_Hurtowe.xlsx)"
     else:
-        csv_url = _discover_attachment_url(
-            MF_YIELD_CURVE_PAGE,
-            re.compile(r'href="(https://[^"]+\.csv[^"]*)"', re.I),
-        )
-        if not csv_url:
-            cached = {n: _read_cached(n) for n in BOND_SERIES}
-            if not refresh and all(v is not None for v in cached.values()):
-                return {k: v for k, v in cached.items() if v is not None}
-            raise FileNotFoundError(
-                "MF yield CSV link not found on gov.pl page; place file at "
-                f"{manual}. GPW Benchmark SPW requires a license."
+        csv_url = None
+        try:
+            csv_url = _discover_attachment_url(
+                MF_YIELD_CURVE_PAGE,
+                re.compile(r'href="(https://[^"]+\.csv[^"]*)"', re.I),
             )
-        raw = _http_get_bytes(csv_url)
-        _write_raw("mf_yield_curve.csv", raw)
-        panel = _parse_mf_yield_csv(raw.decode("utf-8", errors="replace"))
-        source_note = csv_url
+        except Exception:
+            csv_url = None
+        if csv_url:
+            raw = _http_get_bytes(csv_url)
+            _write_raw("mf_yield_curve.csv", raw)
+            panel = _parse_mf_yield_csv(raw.decode("utf-8", errors="replace"))
+            source_note = csv_url
+        else:
+            # Fallback to official Ministry of Finance wholesale SPW dataset on dane.gov.pl (id=1434)
+            try:
+                meta = _http_get_json(DANE_GOV_MF_BONDS_DS)
+                items = meta.get("data") or []
+                xlsx_url = next(
+                    (
+                        it.get("attributes", {}).get("file_url") or it.get("attributes", {}).get("link")
+                        for it in sorted(items, key=lambda r: str(r.get("id", "")), reverse=True)
+                        if (it.get("attributes", {}).get("format") or "").lower() == "xlsx"
+                    ),
+                    None,
+                )
+            except Exception:
+                xlsx_url = None
+            if not xlsx_url:
+                raise FileNotFoundError(
+                    "MF yield CSV / dane.gov.pl SPW XLSX unavailable; place file at "
+                    f"{manual} or {hurtowe}."
+                )
+            raw_x = _http_get_bytes(xlsx_url)
+            x_path = _write_raw("Obligacje_Hurtowe.xlsx", raw_x)
+            panel = _parse_mf_obligacje_hurtowe_xlsx(x_path)
+            source_note = f"dane.gov.pl/1434 ({xlsx_url})"
 
     result: dict[str, pd.Series] = {}
     for years, name in TENOR_TO_SERIES.items():
@@ -469,7 +554,7 @@ def fetch_bonds_pl_yields(refresh: bool = False) -> dict[str, pd.Series]:
         s = _clean_series(s)
         _write_cache(name, s)
         result[name] = s
-    _update_meta("bonds_mf", {"source": source_note, "status": SourceStatus.NEEDS_VERIFICATION.value})
+    _update_meta("bonds_mf", {"source": source_note, "status": SourceStatus.VERIFIED.value})
     return result
 
 

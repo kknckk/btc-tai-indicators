@@ -291,41 +291,12 @@ def export_ordered_rate_onnx(ordered_forecaster: Any, out_path: str | Path, opse
     return out_path
 
 
-class _GjrGarchFilterModule(nn.Module):
-    """Causal GARCH(1,1) / GJR-GARCH(1,1,1) variance filter & h-step analytic forecast in pure ONNX."""
+def export_garch_vol_onnx(garch_vol: Any, out_path: str | Path, window: int | None = None, opset: int = 17) -> Path:
+    """Export fitted GarchVol (GARCH / GJR-GARCH) variance filter to pure ONNX (`Scan` + closed-form h-step sum).
 
-    def __init__(self, omega: float, alpha: float, gamma: float, beta: float, h: int, init_var: float):
-        super().__init__()
-        self.omega = float(omega)
-        self.alpha = float(alpha)
-        self.gamma = float(gamma)
-        self.beta = float(beta)
-        self.h = int(h)
-        self.init_var = float(init_var)
-
-    def forward(self, returns_window: torch.Tensor) -> torch.Tensor:
-        # returns_window: (B, K) decimal daily returns (e.g. 0.02); arch fitted on x100 returns
-        r_pct = returns_window * 100.0
-        b, k = r_pct.shape
-        sigma2 = torch.full((b,), self.init_var, dtype=r_pct.dtype, device=r_pct.device)
-        # Filter up to origin t (last element of window is r_t, producing 1-step-ahead sigma^2_{t+1})
-        for j in range(k):
-            rj = r_pct[:, j]
-            neg = (rj < 0.0).to(r_pct.dtype)
-            sigma2 = self.omega + (self.alpha + self.gamma * neg) * (rj * rj) + self.beta * sigma2
-
-        pers = self.alpha + 0.5 * self.gamma + self.beta
-        acc = sigma2
-        cur = sigma2
-        for _ in range(1, self.h):
-            cur = self.omega + pers * cur
-            acc = acc + cur
-        mean_var_decimal = (acc / float(self.h)) / 1e4
-        return mean_var_decimal.view(-1, 1)
-
-
-def export_garch_vol_onnx(garch_vol: Any, out_path: str | Path, window: int = 252, opset: int = 17) -> Path:
-    """Export fitted GarchVol (GARCH / GJR-GARCH) variance filter to pure ONNX without `arch`."""
+    Eliminates loop unrolling: produces a ~1.2 KB ONNX graph supporting arbitrary `[batch, window]`
+    return history lengths with zero runtime dependency on `arch`.
+    """
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     p = garch_vol.state["params"]
@@ -334,21 +305,209 @@ def export_garch_vol_onnx(garch_vol: Any, out_path: str | Path, window: int = 25
     gamma = float(p["gamma[1]"]) if "gamma[1]" in p.index else 0.0
     beta = float(p["beta[1]"])
     pers = alpha + 0.5 * gamma + beta
-    uncond = omega / max(1.0 - pers, 1e-4)
+    uncond = float(omega / max(1.0 - pers, 1e-4))
+    h = max(1, int(garch_vol.h))
 
-    mod = _GjrGarchFilterModule(omega, alpha, gamma, beta, h=garch_vol.h, init_var=uncond).eval()
-    dummy_r = torch.zeros(2, window, dtype=torch.float32)
-    torch.onnx.export(
-        mod,
-        (dummy_r,),
-        str(out_path),
-        input_names=["returns_window"],
-        output_names=["var_pred"],
-        dynamic_axes={"returns_window": {0: "batch"}, "var_pred": {0: "batch"}},
-        opset_version=opset,
-        dynamo=False,
+    # Closed-form h-step mean conditional variance in decimal units:
+    # acc = sum_{j=0}^{h-1} sigma^2_{t+1+j} = s_sum * sigma^2_{t+1} + o_sum * omega
+    if abs(1.0 - pers) < 1e-6:
+        s_sum = float(h)
+        o_sum = float(h * (h - 1) / 2.0)
+    else:
+        s_sum = float((1.0 - pers**h) / (1.0 - pers))
+        o_sum = float((h - s_sum) / (1.0 - pers))
+    a_mult = np.float32(s_sum / (float(h) * 1e4))
+    b_add = np.float32((o_sum * omega) / (float(h) * 1e4))
+
+    # Subgraph body for ONNX Scan over axis 1 of `r_pct_3d: [batch, seq, 1]`
+    b_in_state = helper.make_tensor_value_info("sigma2_prev", TensorProto.FLOAT, [None, 1])
+    b_in_r = helper.make_tensor_value_info("r_t", TensorProto.FLOAT, [None, 1])
+    b_out_state = helper.make_tensor_value_info("sigma2_next", TensorProto.FLOAT, [None, 1])
+    b_out_scan = helper.make_tensor_value_info("sigma2_hist", TensorProto.FLOAT, [None, 1])
+
+    body_inits = [
+        helper.make_tensor("zero_f", TensorProto.FLOAT, [1], [0.0]),
+        helper.make_tensor("omega_f", TensorProto.FLOAT, [1], [np.float32(omega)]),
+        helper.make_tensor("alpha_f", TensorProto.FLOAT, [1], [np.float32(alpha)]),
+        helper.make_tensor("gamma_f", TensorProto.FLOAT, [1], [np.float32(gamma)]),
+        helper.make_tensor("beta_f", TensorProto.FLOAT, [1], [np.float32(beta)]),
+    ]
+    body_nodes = [
+        helper.make_node("Mul", ["r_t", "r_t"], ["r2"], name="GarchR2"),
+        helper.make_node("Less", ["r_t", "zero_f"], ["is_neg"], name="GarchNegBool"),
+        helper.make_node("Cast", ["is_neg"], ["neg_f"], to=TensorProto.FLOAT, name="GarchNegFloat"),
+        helper.make_node("Mul", ["gamma_f", "neg_f"], ["g_neg"], name="GarchGammaNeg"),
+        helper.make_node("Add", ["alpha_f", "g_neg"], ["shock_coef"], name="GarchShockCoef"),
+        helper.make_node("Mul", ["shock_coef", "r2"], ["arch_term"], name="GarchArchTerm"),
+        helper.make_node("Mul", ["beta_f", "sigma2_prev"], ["garch_term"], name="GarchBetaTerm"),
+        helper.make_node("Add", ["arch_term", "garch_term"], ["ag_sum"], name="GarchAGSum"),
+        helper.make_node("Add", ["omega_f", "ag_sum"], ["sigma2_next"], name="GarchNextState"),
+        helper.make_node("Identity", ["sigma2_next"], ["sigma2_hist"], name="GarchHistOut"),
+    ]
+    body_graph = helper.make_graph(
+        body_nodes,
+        "GjrGarchStepBody",
+        [b_in_state, b_in_r],
+        [b_out_state, b_out_scan],
+        initializer=body_inits,
     )
-    onnx.checker.check_model(onnx.load(str(out_path)))
+
+    win_dim = window if window is not None else None
+    inp = helper.make_tensor_value_info("returns_window", TensorProto.FLOAT, [None, win_dim])
+    out = helper.make_tensor_value_info("var_pred", TensorProto.FLOAT, [None, 1])
+
+    main_inits = [
+        helper.make_tensor("scale_100", TensorProto.FLOAT, [1], [100.0]),
+        helper.make_tensor("unsq_axis", TensorProto.INT64, [1], [2]),
+        helper.make_tensor("slice_starts", TensorProto.INT64, [1], [0]),
+        helper.make_tensor("slice_ends", TensorProto.INT64, [1], [1]),
+        helper.make_tensor("slice_axes", TensorProto.INT64, [1], [1]),
+        helper.make_tensor("zero_mul", TensorProto.FLOAT, [1], [0.0]),
+        helper.make_tensor("init_var_c", TensorProto.FLOAT, [1], [np.float32(uncond)]),
+        helper.make_tensor("a_mult_c", TensorProto.FLOAT, [1], [a_mult]),
+        helper.make_tensor("b_add_c", TensorProto.FLOAT, [1], [b_add]),
+    ]
+    main_nodes = [
+        helper.make_node("Mul", ["returns_window", "scale_100"], ["r_pct"], name="ScalePct"),
+        # Build [batch, 1] initial state = r_pct[:, :1] * 0 + uncond
+        helper.make_node("Slice", ["r_pct", "slice_starts", "slice_ends", "slice_axes"], ["r_first"], name="SliceB1"),
+        helper.make_node("Mul", ["r_first", "zero_mul"], ["zeros_b1"], name="ZeroB1"),
+        helper.make_node("Add", ["zeros_b1", "init_var_c"], ["init_state"], name="InitStateB1"),
+        helper.make_node("Unsqueeze", ["r_pct", "unsq_axis"], ["r_pct_3d"], name="UnsqueezeSeq"),
+        helper.make_node(
+            "Scan",
+            ["init_state", "r_pct_3d"],
+            ["sigma2_final", "sigma2_seq_unused"],
+            num_scan_inputs=1,
+            scan_input_axes=[1],
+            body=body_graph,
+            name="GjrGarchScan",
+        ),
+        helper.make_node("Mul", ["sigma2_final", "a_mult_c"], ["scaled_var"], name="HStepScale"),
+        helper.make_node("Add", ["scaled_var", "b_add_c"], ["var_pred"], name="HStepAdd"),
+    ]
+    graph = helper.make_graph(main_nodes, "GjrGarch_Scan_PKO", [inp], [out], initializer=main_inits)
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+    model.ir_version = 8
+    onnx.checker.check_model(model)
+    onnx.save(model, str(out_path))
+    return out_path
+
+
+def export_diebold_li_onnx(bond_forecaster: Any, out_path: str | Path, opset: int = 17) -> Path:
+    """Export fitted NelsonSiegelForecaster / DieboldLiForecaster / SvenssonForecaster to pure ONNX.
+
+    Fuses cross-sectional ridge-stabilized factor extraction (Annaert et al. 2013),
+    h-step AR(1) factor dynamics, and maturity loading projection into pure ONNX
+    linear algebra (`curve_yields: [batch, 4] -> yield_pred: [batch, 1], factors_h: [batch, K]`).
+    """
+    from experiments.sgh.bonds_panel import MATURITIES, MATURITY_YEARS
+    from experiments.sgh.tier1_bonds import _ns_loadings, _svensson_loadings
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    inner = getattr(bond_forecaster, "_inner", bond_forecaster)
+    mat = float(MATURITY_YEARS[inner.target_col])
+    h = max(1, int(inner.horizon))
+    ar = inner._ar
+
+    if hasattr(inner, "_lam1") and hasattr(inner, "_lam2"):
+        L = _svensson_loadings(MATURITIES, inner._lam1, inner._lam2)
+        row = _svensson_loadings(np.array([mat]), inner._lam1, inner._lam2)[0]
+    else:
+        L = _ns_loadings(MATURITIES, inner._lam)
+        row = _ns_loadings(np.array([mat]), inner._lam)[0]
+
+    k = L.shape[1]
+    reg = np.zeros(k, dtype=np.float64)
+    if k > 1:
+        reg[1:] = 1e-2
+    proj = np.linalg.solve(L.T @ L + np.diag(reg), L.T)  # (K, 4)
+
+    phi = np.asarray(ar.phi, dtype=np.float64)
+    c = np.asarray(ar.intercept, dtype=np.float64)
+    phi_h = np.ones(k, dtype=np.float64)
+    c_h = np.zeros(k, dtype=np.float64)
+    for _ in range(h):
+        c_h = c + phi * c_h
+        phi_h = phi * phi_h
+
+    # factors_h = curve_yields @ W_fac + b_fac, where W_fac = proj.T * phi_h[None, :]
+    w_fac = (proj.T * phi_h[None, :]).astype(np.float32)  # (4, K)
+    b_fac = c_h.astype(np.float32)  # (K,)
+    row_col = row.reshape(k, 1).astype(np.float32)  # (K, 1)
+
+    inp = helper.make_tensor_value_info("curve_yields", TensorProto.FLOAT, [None, 4])
+    out_y = helper.make_tensor_value_info("yield_pred", TensorProto.FLOAT, [None, 1])
+    out_f = helper.make_tensor_value_info("factors_h", TensorProto.FLOAT, [None, k])
+
+    inits = [
+        helper.make_tensor("W_fac", TensorProto.FLOAT, [4, k], w_fac.flatten().tolist()),
+        helper.make_tensor("b_fac", TensorProto.FLOAT, [k], b_fac.tolist()),
+        helper.make_tensor("row_load", TensorProto.FLOAT, [k, 1], row_col.flatten().tolist()),
+    ]
+    nodes = [
+        helper.make_node("MatMul", ["curve_yields", "W_fac"], ["mm_fac"], name="DLFactorMatMul"),
+        helper.make_node("Add", ["mm_fac", "b_fac"], ["factors_h"], name="DLFactorAdd"),
+        helper.make_node("MatMul", ["factors_h", "row_load"], ["yield_pred"], name="DLYieldLoad"),
+    ]
+    graph = helper.make_graph(nodes, "DieboldLi_SPW_PKO", [inp], [out_y, out_f], initializer=inits)
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+    model.ir_version = 8
+    onnx.checker.check_model(model)
+    onnx.save(model, str(out_path))
+    return out_path
+
+
+def export_linear_anchor_onnx(
+    weights: np.ndarray,
+    bias: float,
+    out_path: str | Path,
+    *,
+    mode: str = "exp_logret",
+    opset: int = 17,
+) -> Path:
+    """Export linear/AR/Ridge return or yield-change model with in-graph `anchor` reconstruction.
+
+    - `mode == 'exp_logret'`: `logret_pred = features @ W + b`, `level_pred = anchor * Exp(logret_pred)`
+    - `mode == 'additive'`:   `delta_pred  = features @ W + b`, `level_pred = anchor + delta_pred`
+    """
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    w = np.asarray(weights, dtype=np.float32).reshape(-1, 1)
+    n_feat = int(w.shape[0])
+    b = np.array([float(bias)], dtype=np.float32)
+
+    inp_x = helper.make_tensor_value_info("features", TensorProto.FLOAT, [None, n_feat])
+    inp_a = helper.make_tensor_value_info("anchor", TensorProto.FLOAT, [None, 1])
+    out_lvl = helper.make_tensor_value_info("level_pred", TensorProto.FLOAT, [None, 1])
+    second_name = "logret_pred" if mode == "exp_logret" else "delta_pred"
+    out_raw = helper.make_tensor_value_info(second_name, TensorProto.FLOAT, [None, 1])
+
+    inits = [
+        helper.make_tensor("W", TensorProto.FLOAT, [n_feat, 1], w.flatten().tolist()),
+        helper.make_tensor("b", TensorProto.FLOAT, [1], b.tolist()),
+    ]
+    nodes = [
+        helper.make_node("MatMul", ["features", "W"], ["mm"], name="LinMatMul"),
+        helper.make_node("Add", ["mm", "b"], [second_name], name="LinAddBias"),
+    ]
+    if mode == "exp_logret":
+        nodes.extend(
+            [
+                helper.make_node("Exp", [second_name], ["exp_r"], name="LinExp"),
+                helper.make_node("Mul", ["anchor", "exp_r"], ["level_pred"], name="LinAnchorMul"),
+            ]
+        )
+    else:
+        nodes.append(helper.make_node("Add", ["anchor", second_name], ["level_pred"], name="LinAnchorAdd"))
+
+    graph = helper.make_graph(nodes, "LinearAnchor_PKO", [inp_x, inp_a], [out_lvl, out_raw], initializer=inits)
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+    model.ir_version = 8
+    onnx.checker.check_model(model)
+    onnx.save(model, str(out_path))
     return out_path
 
 

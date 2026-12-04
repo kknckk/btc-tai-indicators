@@ -8,14 +8,18 @@ import numpy as np
 import pandas as pd
 
 from evaluation.pko_onnx import (
+    export_diebold_li_onnx,
     export_garch_vol_onnx,
     export_har_rv_onnx,
+    export_linear_anchor_onnx,
     export_ordered_rate_onnx,
     export_pytorch_anchor_onnx,
     export_xgboost_anchor_onnx,
     run_onnx,
 )
 from experiments.baselines import GarchVol, HarRV, XGBForecaster
+from experiments.sgh.bonds_panel import BOND_COLS, bonds_features, demo_bonds_panel
+from experiments.sgh.tier1_bonds import DieboldLiForecaster, SvenssonForecaster
 from experiments.sgh.tier1_nbp import OrderedForecaster
 from models.dlinear import DLinear, DLinearConfig
 from models.moderntcn import ModernTCN, ModernTCNConfig
@@ -127,3 +131,37 @@ def test_ordered_nbp_rate_onnx_parity(tmp_path: Path) -> None:
         )
         np.testing.assert_allclose(ort_probs.sum(axis=1), np.ones(len(X_te)), atol=1e-5)
         np.testing.assert_allclose(ort_rate[:, 0], py_rate, rtol=1e-4, atol=1e-5)
+
+
+def test_diebold_li_and_svensson_onnx_parity(tmp_path: Path) -> None:
+    panel = demo_bonds_panel(360)
+    X = bonds_features(panel).dropna()
+    y = panel["bond_pl_10y"].shift(-7).reindex(X.index)
+    m = y.notna()
+    X_fit, y_fit = X.loc[m].iloc[:250], y.loc[m].iloc[:250]
+    X_te = X.loc[m].iloc[250:275]
+
+    for tag, mod in (
+        ("diebold_li", DieboldLiForecaster(horizon=7, target_col="bond_pl_10y")),
+        ("svensson", SvenssonForecaster(horizon=7, target_col="bond_pl_10y")),
+    ):
+        mod.fit(X_fit, y_fit)
+        py_pred = mod.predict(X_te)
+        onnx_path = export_diebold_li_onnx(mod, tmp_path / f"{tag}.onnx")
+        ort_y, ort_fac = run_onnx(onnx_path, {"curve_yields": X_te[list(BOND_COLS)].to_numpy(dtype=np.float32)})
+        assert ort_fac.shape[0] == len(X_te)
+        np.testing.assert_allclose(ort_y[:, 0], py_pred, rtol=1e-5, atol=2e-5)
+
+
+def test_linear_anchor_onnx_parity(tmp_path: Path) -> None:
+    rng = np.random.default_rng(29)
+    X = rng.normal(size=(20, 5)).astype(np.float32)
+    w = np.array([0.01, -0.02, 0.005, 0.0, 0.015], dtype=np.float32)
+    b = -0.001
+    anc = np.linspace(2000.0, 2500.0, 20, dtype=np.float32).reshape(-1, 1)
+    onnx_path = export_linear_anchor_onnx(w, b, tmp_path / "lin_anc.onnx", mode="exp_logret")
+    ort_lvl, ort_lr = run_onnx(onnx_path, {"features": X, "anchor": anc})
+    py_lr = X @ w + b
+    py_lvl = anc[:, 0] * np.exp(py_lr)
+    np.testing.assert_allclose(ort_lr[:, 0], py_lr, rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(ort_lvl[:, 0], py_lvl, rtol=1e-5, atol=1e-3)

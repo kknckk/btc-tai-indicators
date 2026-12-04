@@ -1,0 +1,18 @@
+{
+  "model_id": "btc_dlinear_anchor_7d",
+  "family": "DLinear (Zeng et al. AAAI 2023)",
+  "asset": "BTC/USD Price",
+  "horizon": "7d",
+  "anchor_feature": "PriceUSD",
+  "n_parity_rows": 25,
+  "max_abs_diff": 0.008462091092951596,
+  "max_rel_diff": 1.076286539516623e-07,
+  "onnx_size_kb": 6.44,
+  "fit_ms_cpu": 66.13,
+  "fit_ms_mps": 425.65,
+  "py_infer_us_b1": 181.4,
+  "ort_infer_us_b1": 14.92,
+  "ort_infer_us_b256": 751.83,
+  "speedup_b1_x": 12.16,
+  "status": "PASSED"
+}

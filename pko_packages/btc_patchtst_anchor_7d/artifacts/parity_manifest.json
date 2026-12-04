@@ -1,0 +1,18 @@
+{
+  "model_id": "btc_patchtst_anchor_7d",
+  "family": "PatchTST (Nie et al. ICLR 2023)",
+  "asset": "BTC/USD Price",
+  "horizon": "7d",
+  "anchor_feature": "PriceUSD",
+  "n_parity_rows": 25,
+  "max_abs_diff": 0.019131951747112907,
+  "max_rel_diff": 2.367381483112005e-07,
+  "onnx_size_kb": 169.25,
+  "fit_ms_cpu": 1650.96,
+  "fit_ms_mps": 1662.79,
+  "py_infer_us_b1": 252.88,
+  "ort_infer_us_b1": 120.5,
+  "ort_infer_us_b256": 12715.73,
+  "speedup_b1_x": 2.1,
+  "status": "PASSED"
+}

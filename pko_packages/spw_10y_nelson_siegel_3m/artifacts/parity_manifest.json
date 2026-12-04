@@ -1,0 +1,18 @@
+{
+  "model_id": "spw_10y_nelson_siegel_3m",
+  "family": "NelsonSiegelForecaster",
+  "asset": "Polish SPW 10Y Yield",
+  "horizon": "3m",
+  "anchor_feature": "bond_pl_10y",
+  "n_parity_rows": 36,
+  "max_abs_diff": 7.253292038100767e-07,
+  "max_rel_diff": 1.2998040711198352e-07,
+  "onnx_size_kb": 0.39,
+  "fit_ms_cpu": 0.58,
+  "fit_ms_mps": null,
+  "py_infer_us_b1": 103.19,
+  "ort_infer_us_b1": 4.83,
+  "ort_infer_us_b256": 9.04,
+  "speedup_b1_x": 21.35,
+  "status": "PASSED"
+}

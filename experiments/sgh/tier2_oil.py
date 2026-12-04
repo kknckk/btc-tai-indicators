@@ -14,6 +14,7 @@ from sklearn.preprocessing import StandardScaler
 from experiments.sgh.oil_panel import PRICE_COL
 from experiments.sgh.tier1_oil import GarchMidasLevelForecaster, LSTMSVRLevelForecaster
 from experiments.sgh.tier1_wheat import XGBLevelForecaster, _split_train_val, _val_mse
+from experiments.sgh.tier1_wig20 import _is_log_return_target
 from models._common import TrainConfig, make_windows, set_seed
 
 
@@ -51,9 +52,12 @@ class _SparseAETrainer:
     _x_scaler: StandardScaler | None = field(default=None, init=False, repr=False)
     _y_mu: float = field(default=0.0, init=False)
     _y_sd: float = field(default=1.0, init=False)
+    _x_tail: np.ndarray | None = field(default=None, init=False, repr=False)
 
     def fit_arrays(self, X_arr: np.ndarray, y_arr: np.ndarray) -> None:
         set_seed(self.seed)
+        k_tail = max(0, self.window - 1)
+        self._x_tail = X_arr[-k_tail:].copy() if k_tail > 0 and len(X_arr) > 0 else None
         self._x_scaler = StandardScaler().fit(X_arr)
         xs = self._x_scaler.transform(X_arr)
         self._y_mu = float(np.nanmean(y_arr))
@@ -121,16 +125,22 @@ class _SparseAETrainer:
     def predict_arrays(self, X_arr: np.ndarray) -> np.ndarray:
         if self._model is None or self._x_scaler is None:
             raise RuntimeError("sparse AE not fitted")
-        xs = self._x_scaler.transform(X_arr)
+        if self._x_tail is not None and len(self._x_tail) > 0 and len(X_arr) > 0:
+            X_cat = np.vstack([self._x_tail, X_arr])
+            k_pre = len(self._x_tail)
+        else:
+            X_cat = X_arr
+            k_pre = 0
+        xs = self._x_scaler.transform(X_cat)
         Xw, _, idx = make_windows(xs, None, self.window)
-        out = np.full(len(X_arr), np.nan, dtype=float)
+        out = np.full(len(X_cat), np.nan, dtype=float)
         if not len(idx):
-            return out
+            return out[k_pre:]
         self._model.eval()
         with torch.no_grad():
             pred = self._model(torch.tensor(Xw, dtype=torch.float32)).numpy()
-        out[np.array(idx)] = pred * self._y_sd + self._y_mu
-        return out
+        out[np.array(idx)] = pred * self._y_sd + self. _y_mu
+        return out[k_pre:]
 
 
 class EMDLevelForecaster:
@@ -169,6 +179,7 @@ class EMDLevelForecaster:
         )
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> EMDLevelForecaster:
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         m = y.notna() & X.notna().all(axis=1)
         Xf, yf = X.loc[m], y.loc[m]
         tr_sl, va_sl = _split_train_val(len(Xf), self.val_frac)
@@ -230,15 +241,20 @@ class EMDLevelForecaster:
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         assert self._meta is not None
+        fallback = (
+            np.zeros(len(X), dtype=float)
+            if getattr(self, "_is_log_return", False)
+            else X[self.price_col].to_numpy(dtype=float)
+        )
         if not self._channels:
-            return X[self.price_col].to_numpy(dtype=float)
+            return fallback
+        Xc = X.ffill().bfill().fillna(0.0)
         stack = np.column_stack(
-            [self._channels[c].predict(self._channel_matrix(X, c)) for c in self.IMF_COLS]
-            + [self._channels["trend"].predict(self._trend_matrix(X))]
+            [self._channels[c].predict(self._channel_matrix(Xc, c)) for c in self.IMF_COLS]
+            + [self._channels["trend"].predict(self._trend_matrix(Xc))]
         )
         pred = self._meta.predict(stack)
-        spot = X[self.price_col].to_numpy(dtype=float)
-        return np.where(np.isfinite(pred), pred, spot)
+        return np.where(np.isfinite(pred), pred, fallback)
 
     def diagnostics(self) -> dict:
         return {"model": "emd", **self._diag}
@@ -286,6 +302,7 @@ class OilStackingForecaster:
         self._diag: dict = {}
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> OilStackingForecaster:
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         m = y.notna() & X.notna().all(axis=1)
         Xf, yf = X.loc[m], y.loc[m]
         tr_sl, va_sl = _split_train_val(len(Xf), self.val_frac)
@@ -326,8 +343,12 @@ class OilStackingForecaster:
             ]
         )
         pred = self._meta.predict(stack)
-        spot = X[self.price_col].to_numpy(dtype=float)
-        return np.where(np.isfinite(pred), pred, spot)
+        fallback = (
+            np.zeros(len(X), dtype=float)
+            if getattr(self, "_is_log_return", False)
+            else X[self.price_col].to_numpy(dtype=float)
+        )
+        return np.where(np.isfinite(pred), pred, fallback)
 
     def diagnostics(self) -> dict:
         return {"model": "stacking", **self._diag}
@@ -351,6 +372,7 @@ class SparseAutoencoderForecaster:
         self._cols: list[str] = []
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> SparseAutoencoderForecaster:
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         m = y.notna() & X.notna().all(axis=1)
         Xf, yf = X.loc[m], y.loc[m]
         prefer = [c for c in Xf.columns if c.startswith(("emd_", "ret_z"))]
@@ -372,9 +394,14 @@ class SparseAutoencoderForecaster:
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         assert self._trainer is not None
-        pred = self._trainer.predict_arrays(X[self._cols].to_numpy(dtype=float))
-        spot = X[self.price_col].to_numpy(dtype=float)
-        return np.where(np.isfinite(pred), pred, spot)
+        Xc = X[self._cols].ffill().bfill().fillna(0.0)
+        pred = self._trainer.predict_arrays(Xc.to_numpy(dtype=float))
+        fallback = (
+            np.zeros(len(X), dtype=float)
+            if getattr(self, "_is_log_return", False)
+            else X[self.price_col].to_numpy(dtype=float)
+        )
+        return np.where(np.isfinite(pred), pred, fallback)
 
     def diagnostics(self) -> dict:
         return {

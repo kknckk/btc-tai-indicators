@@ -1,0 +1,18 @@
+{
+  "model_id": "spw_10y_diebold_li_1m",
+  "family": "DieboldLiForecaster",
+  "asset": "Polish SPW 10Y Yield",
+  "horizon": "1m",
+  "anchor_feature": "bond_pl_10y",
+  "n_parity_rows": 36,
+  "max_abs_diff": 8.15552169797229e-07,
+  "max_rel_diff": 1.416340273884849e-07,
+  "onnx_size_kb": 0.39,
+  "fit_ms_cpu": 0.52,
+  "fit_ms_mps": null,
+  "py_infer_us_b1": 102.9,
+  "ort_infer_us_b1": 4.79,
+  "ort_infer_us_b256": 8.92,
+  "speedup_b1_x": 21.47,
+  "status": "PASSED"
+}

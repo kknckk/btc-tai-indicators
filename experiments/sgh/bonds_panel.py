@@ -68,13 +68,19 @@ def build_bonds_tier2_daily_panel(
     use_cache_only: bool = False,
     refresh: bool = False,
 ) -> pd.DataFrame:
-    """Bond yields plus macro series (ffill to business days) for tier-II VARX / macro-finance."""
+    """Bond yields plus macro series (causal as-of ffill to business days) for tier-II VARX / macro-finance."""
     panel = build_bonds_daily_panel(use_cache_only=use_cache_only, refresh=refresh)
     for name in ("nbp_rate", "gus_cpi_yoy"):
         try:
-            s = mp.load_series(name, freq="D", refresh=refresh, use_cache_only=use_cache_only)
-            panel[name] = s.reindex(panel.index).ffill()
-        except FileNotFoundError:
+            freq = "M" if name == "gus_cpi_yoy" else "D"
+            s = mp.load_series(name, freq=freq, refresh=refresh, use_cache_only=use_cache_only)
+            if name == "gus_cpi_yoy":
+                # Shift monthly CPI by 15 days to respect GUS flash/final release lag
+                s = s.copy()
+                s.index = pd.DatetimeIndex(s.index) + pd.Timedelta(days=15)
+            union_idx = panel.index.union(s.index).sort_values()
+            panel[name] = s.reindex(union_idx).ffill().reindex(panel.index)
+        except (FileNotFoundError, ValueError):
             panel[name] = np.nan
     return panel
 

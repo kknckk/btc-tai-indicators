@@ -53,6 +53,7 @@ def oil_tier2_features(panel: pd.DataFrame) -> pd.DataFrame:
     ma5 = p.rolling(5, min_periods=5).mean()
     ma21 = p.rolling(21, min_periods=21).mean()
     ma63 = p.rolling(63, min_periods=63).mean()
+    base[f"{PRICE_COL}_ma63"] = ma63
     base["emd_hf"] = p - ma5
     base["emd_mf"] = ma5 - ma21
     base["emd_lf"] = ma21 - ma63

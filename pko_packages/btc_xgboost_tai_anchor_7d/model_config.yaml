@@ -1,0 +1,39 @@
+model_id: btc_xgboost_tai_anchor_7d
+family: XGBoost + Anchor Exp Fusion
+asset: BTC/USD Price
+horizon: 7d
+target_kind: level_via_log_return_anchor
+anchor_feature: PriceUSD
+feature_columns:
+- ret_cum_1
+- ret_cum_7
+- ret_cum_30
+- rv_7
+- rv_30
+- NUPL
+- SOPR
+- NVTAdj90
+calibration: Vol-Scaled ACI (GJR-GARCH scale, gamma/7)
+runtime_provider: CPUExecutionProvider
+onnx_inputs:
+- name: features
+  shape:
+  - null
+  - 8
+  type: tensor(float)
+- name: anchor
+  shape:
+  - null
+  - 1
+  type: tensor(float)
+onnx_outputs:
+- name: level_pred
+  shape:
+  - null
+  - 1
+  type: tensor(float)
+- name: logret_pred
+  shape:
+  - null
+  - 1
+  type: tensor(float)

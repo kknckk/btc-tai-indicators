@@ -17,7 +17,10 @@ def _split_train_val(n: int, val_frac: float) -> tuple[slice, slice]:
 
 
 def _ns_loadings(tau: np.ndarray, lam: float) -> np.ndarray:
-    lt = lam * np.asarray(tau, dtype=float)
+    # Diebold & Li (2006) parameterize lambda per month (0.0609 mo^-1), whereas
+    # MATURITIES in bonds_panel are in years (2, 5, 7, 10). Convert to months when lam < 0.25.
+    scale = 12.0 if lam < 0.25 else 1.0
+    lt = (lam * scale) * np.asarray(tau, dtype=float)
     with np.errstate(divide="ignore", invalid="ignore"):
         f2 = np.where(lt > 1e-8, (1.0 - np.exp(-lt)) / lt, 1.0)
         f3 = f2 - np.exp(-lt)
@@ -26,7 +29,8 @@ def _ns_loadings(tau: np.ndarray, lam: float) -> np.ndarray:
 
 def _svensson_loadings(tau: np.ndarray, lam1: float, lam2: float) -> np.ndarray:
     base = _ns_loadings(tau, lam1)
-    lt2 = lam2 * np.asarray(tau, dtype=float)
+    scale2 = 12.0 if lam2 < 0.25 else 1.0
+    lt2 = (lam2 * scale2) * np.asarray(tau, dtype=float)
     with np.errstate(divide="ignore", invalid="ignore"):
         f4 = np.where(lt2 > 1e-8, (1.0 - np.exp(-lt2)) / lt2 - np.exp(-lt2), 0.0)
     return np.column_stack([base, f4])
@@ -37,7 +41,15 @@ def _yield_matrix(X: pd.DataFrame) -> np.ndarray:
 
 
 def _extract_factors(yields: np.ndarray, loadings: np.ndarray) -> np.ndarray:
-    return yields @ np.linalg.pinv(loadings).T
+    # Annaert et al. (2013, JBF) ridge-stabilized cross-sectional factor extraction:
+    # zero penalty on level factor beta_1, light ridge on slope/curvature to prevent
+    # collinear blow-up across sparse (2/5/7/10Y) maturities.
+    k = loadings.shape[1]
+    reg = np.zeros(k, dtype=float)
+    if k > 1:
+        reg[1:] = 1e-2
+    proj = np.linalg.solve(loadings.T @ loadings + np.diag(reg), loadings.T)
+    return yields @ proj.T
 
 
 def _level_mse(y_true: pd.Series, y_pred: np.ndarray) -> float:
@@ -53,23 +65,32 @@ class _FactorAR:
     phi: np.ndarray
 
     @classmethod
-    def fit(cls, factors: np.ndarray) -> _FactorAR:
-        if len(factors) < 3:
+    def fit(cls, factors: np.ndarray, max_window: int = 1260) -> _FactorAR:
+        w = factors[-max_window:] if len(factors) > max_window else factors
+        if len(w) < 3:
             k = factors.shape[1]
             return cls(np.zeros(k), np.ones(k))
-        x, y = factors[:-1], factors[1:]
-        phi = np.zeros(factors.shape[1])
-        intercept = np.zeros(factors.shape[1])
-        for j in range(factors.shape[1]):
-            denom = float(np.dot(x[:, j], x[:, j])) + 1e-12
-            phi[j] = float(np.dot(x[:, j], y[:, j]) / denom)
-            intercept[j] = float(np.mean(y[:, j] - phi[j] * x[:, j]))
+        x, y = w[:-1], w[1:]
+        phi = np.zeros(w.shape[1])
+        intercept = np.zeros(w.shape[1])
+        for j in range(w.shape[1]):
+            xm = x[:, j] - float(np.mean(x[:, j]))
+            ym = y[:, j] - float(np.mean(y[:, j]))
+            denom = float(np.dot(xm, xm)) + 1e-12
+            phi[j] = float(np.clip(np.dot(xm, ym) / denom, -0.9995, 0.9995))
+            intercept[j] = float(np.mean(y[:, j]) - phi[j] * np.mean(x[:, j]))
         return cls(intercept, phi)
 
     def steps(self, start: np.ndarray, h: int) -> np.ndarray:
         state = start.copy()
         for _ in range(max(1, h)):
             state = self.intercept + self.phi * state
+        return state
+
+    def steps_batch(self, starts: np.ndarray, h: int) -> np.ndarray:
+        state = starts.copy()
+        for _ in range(max(1, h)):
+            state = self.intercept[None, :] + state * self.phi[None, :]
         return state
 
 
@@ -110,24 +131,21 @@ class NelsonSiegelForecaster:
             L = _ns_loadings(MATURITIES, lam)
             factors = _extract_factors(Y, L)
             ar = _FactorAR.fit(factors[tr])
-            load_fn = lambda tau, lam=lam: _ns_loadings(tau, lam)
-            preds = np.array(
-                [_predict_curve_row(factors[i], ar, self.horizon, mat, load_fn) for i in range(va.start, va.stop)]
-            )
+            row = _ns_loadings(np.array([mat]), lam)[0]
+            preds = ar.steps_batch(factors[va], self.horizon) @ row
             mse = _level_mse(y.iloc[va], preds)
             if mse < best[0]:
                 best = (mse, lam)
         self._lam = best[1]
         factors_all = _extract_factors(Y, _ns_loadings(MATURITIES, self._lam))
-        self._ar = _FactorAR.fit(factors_all[tr])
+        self._ar = _FactorAR.fit(factors_all)
         return self
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         Y = _yield_matrix(X)
         factors = _extract_factors(Y, _ns_loadings(MATURITIES, self._lam))
-        mat = self._maturity()
-        load_fn = lambda tau: _ns_loadings(tau, self._lam)
-        return np.array([_predict_curve_row(factors[i], self._ar, self.horizon, mat, load_fn) for i in range(len(Y))])
+        row = _ns_loadings(np.array([self._maturity()]), self._lam)[0]
+        return self._ar.steps_batch(factors, self.horizon) @ row
 
     def diagnostics(self) -> dict:
         return {"lambda": self._lam, "target": self.target_col, "horizon": self.horizon}
@@ -158,24 +176,21 @@ class SvenssonForecaster:
                 L = _svensson_loadings(MATURITIES, lam1, lam2)
                 factors = _extract_factors(Y, L)
                 ar = _FactorAR.fit(factors[tr])
-                load_fn = lambda tau, lam1=lam1, lam2=lam2: _svensson_loadings(tau, lam1, lam2)
-                preds = np.array(
-                    [_predict_curve_row(factors[i], ar, self.horizon, mat, load_fn) for i in range(va.start, va.stop)]
-                )
+                row = _svensson_loadings(np.array([mat]), lam1, lam2)[0]
+                preds = ar.steps_batch(factors[va], self.horizon) @ row
                 mse = _level_mse(y.iloc[va], preds)
                 if mse < best[0]:
                     best = (mse, lam1, lam2)
         self._lam1, self._lam2 = best[1], best[2]
         factors_all = _extract_factors(Y, _svensson_loadings(MATURITIES, self._lam1, self._lam2))
-        self._ar = _FactorAR.fit(factors_all[tr])
+        self._ar = _FactorAR.fit(factors_all)
         return self
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         Y = _yield_matrix(X)
         factors = _extract_factors(Y, _svensson_loadings(MATURITIES, self._lam1, self._lam2))
-        mat = self._maturity()
-        load_fn = lambda tau: _svensson_loadings(tau, self._lam1, self._lam2)
-        return np.array([_predict_curve_row(factors[i], self._ar, self.horizon, mat, load_fn) for i in range(len(Y))])
+        row = _svensson_loadings(np.array([self._maturity()]), self._lam1, self._lam2)[0]
+        return self._ar.steps_batch(factors, self.horizon) @ row
 
     def diagnostics(self) -> dict:
         return {

@@ -1,0 +1,18 @@
+{
+  "model_id": "nbp_ordered_probit_1m",
+  "family": "OrderedForecaster (probit)",
+  "asset": "NBP Reference Rate",
+  "horizon": "1m",
+  "anchor_feature": "rate_now",
+  "n_parity_rows": 24,
+  "max_abs_diff": 2.6192218882670204e-07,
+  "max_rel_diff": 5.765523297570068e-08,
+  "onnx_size_kb": 2.51,
+  "fit_ms_cpu": 170.19,
+  "fit_ms_mps": null,
+  "py_infer_us_b1": 277.5,
+  "ort_infer_us_b1": 8.54,
+  "ort_infer_us_b256": 21.92,
+  "speedup_b1_x": 32.49,
+  "status": "PASSED"
+}

@@ -1,0 +1,18 @@
+{
+  "model_id": "gold_ar_garch_anchor_30d",
+  "family": "AR-Return Ridge + Anchor Exp",
+  "asset": "Gold Spot (USD/oz)",
+  "horizon": "30d",
+  "anchor_feature": "gold",
+  "n_parity_rows": 40,
+  "max_abs_diff": 0.0004948121149936924,
+  "max_rel_diff": 1.1171486986664444e-07,
+  "onnx_size_kb": 0.34,
+  "fit_ms_cpu": 0.77,
+  "fit_ms_mps": null,
+  "py_infer_us_b1": 33.35,
+  "ort_infer_us_b1": 4.33,
+  "ort_infer_us_b256": 14.56,
+  "speedup_b1_x": 7.7,
+  "status": "PASSED"
+}

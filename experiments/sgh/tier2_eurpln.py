@@ -54,7 +54,7 @@ class _AnomalyTransformerNet(nn.Module):
         z = self.in_proj(x)
         z = self.encoder(z)
         if anomaly_w is not None:
-            w = anomaly_w.unsqueeze(-1)
+            w = anomaly_w.unsqueeze(-1) if anomaly_w.ndim == 2 else anomaly_w
             z = z * (1.0 + w)
         return self.head(z[:, -1, :]).squeeze(-1)
 
@@ -112,7 +112,7 @@ class _WindowTrainer:
             raise ValueError("not enough windows")
         ew = None
         if extra is not None:
-            _, ew, _ = make_windows(extra, None, self.window)
+            ew, _, _ = make_windows(extra, None, self.window)
             ew = ew[mask]
         n = len(Xw)
         val_n = max(1, int(n * 0.15))
@@ -236,6 +236,7 @@ class VMDCNNBiLSTMForecaster:
         self._cols: list[str] = []
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "VMDCNNBiLSTMForecaster":
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         m = y.notna() & X.notna().all(axis=1)
         Xf, yf = X.loc[m], y.loc[m]
         self._cols = _vmd_cnn_columns(list(Xf.columns))
@@ -254,9 +255,14 @@ class VMDCNNBiLSTMForecaster:
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         assert self._trainer is not None
-        pred = self._trainer.predict_arrays(X[self._cols].to_numpy(dtype=float))
-        spot = X[self.price_col].to_numpy(dtype=float)
-        return np.where(np.isfinite(pred), pred, spot)
+        Xc = X[self._cols].ffill().bfill().fillna(0.0)
+        pred = self._trainer.predict_arrays(Xc.to_numpy(dtype=float))
+        fallback = (
+            np.zeros(len(X), dtype=float)
+            if getattr(self, "_is_log_return", False)
+            else X[self.price_col].to_numpy(dtype=float)
+        )
+        return np.where(np.isfinite(pred), pred, fallback)
 
     def diagnostics(self) -> dict:
         return {"model": "vmd_cnn_bilstm", "window": self.window, "hidden": self.hidden}
@@ -292,6 +298,7 @@ class AnomalyTransformerForecaster:
         return scores.astype(float)
 
     def fit(self, X: pd.DataFrame, y: pd.Series) -> "AnomalyTransformerForecaster":
+        self._is_log_return = _is_log_return_target(y, X, self.price_col)
         m = y.notna() & X.notna().all(axis=1)
         Xf, yf = X.loc[m], y.loc[m]
         self._cols = list(Xf.columns)
@@ -324,13 +331,20 @@ class AnomalyTransformerForecaster:
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         assert self._trainer is not None and self._iforest is not None
-        weights = self._anomaly_weights(X)
+        Xc = X[self._cols].ffill().bfill().fillna(0.0)
+        Xc_full = X.copy()
+        Xc_full[self._cols] = Xc
+        weights = self._anomaly_weights(Xc_full)
         pred = self._trainer.predict_arrays(
-            X[self._cols].to_numpy(dtype=float),
+            Xc.to_numpy(dtype=float),
             extra=weights.reshape(-1, 1),
         )
-        spot = X[self.price_col].to_numpy(dtype=float)
-        return np.where(np.isfinite(pred), pred, spot)
+        fallback = (
+            np.zeros(len(X), dtype=float)
+            if getattr(self, "_is_log_return", False)
+            else X[self.price_col].to_numpy(dtype=float)
+        )
+        return np.where(np.isfinite(pred), pred, fallback)
 
     def diagnostics(self) -> dict:
         return {"model": "anomaly_transformer", "window": self.window, "d_model": self.d_model}

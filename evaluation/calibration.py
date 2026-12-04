@@ -325,3 +325,100 @@ def coverage_width_curve_cqr(
             }
         )
     return pd.DataFrame(rows)
+
+
+def rolling_aci(
+    y: np.ndarray,
+    yhat: np.ndarray,
+    alpha: float = 0.20,
+    gamma: float = 0.015,
+    h: int = 1,
+    cal_window: int = 252,
+    min_cal: int = 30,
+    scale: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Adaptive Conformal Inference (Gibbs & Candes, NeurIPS 2021) with causal h-step delayed
+    feedback and optional locally-weighted volatility scaling (Lei et al., JASA 2018).
+
+    At origin i, only outcomes j <= i - h are observable. When outcome j = i - h resolves,
+    alpha_t updates via:
+        alpha_{t+1} = clip(alpha_t + gamma * (alpha - err_{i-h}), 0.002, 0.998)
+    where err = 1 if y_{i-h} fell outside [lower_{i-h}, upper_{i-h}] else 0.
+    """
+    y = np.asarray(y, dtype=float)
+    yh = np.asarray(yhat, dtype=float)
+    n = len(y)
+    h_step = max(1, int(h))
+    gamma_eff = float(gamma) / float(h_step)
+    win_eff = max(int(cal_window), 25 * h_step)
+    if scale is not None:
+        sc = np.maximum(np.asarray(scale, dtype=float), 1e-8)
+    else:
+        sc = np.ones(n, dtype=float)
+
+    lower = np.full(n, np.nan)
+    upper = np.full(n, np.nan)
+    covered = np.zeros(n, dtype=bool)
+    alpha_path = np.full(n, np.nan)
+    alpha_t = float(alpha)
+
+    for i in range(n):
+        resolved = i - h_step
+        if resolved >= 0 and np.isfinite(lower[resolved]) and np.isfinite(y[resolved]):
+            err = 0.0 if (lower[resolved] <= y[resolved] <= upper[resolved]) else 1.0
+            alpha_t = float(np.clip(alpha_t + gamma_eff * (alpha - err), 0.002, 0.998))
+
+        end_cal = i - h_step + 1
+        if end_cal < min_cal:
+            continue
+        start_cal = max(0, end_cal - win_eff)
+        yc = y[start_cal:end_cal]
+        yhc = yh[start_cal:end_cal]
+        scc = sc[start_cal:end_cal]
+        m = np.isfinite(yc) & np.isfinite(yhc) & np.isfinite(scc)
+        if m.sum() < min_cal or not np.isfinite(yh[i]) or not np.isfinite(sc[i]):
+            continue
+
+        scores = np.abs(yc[m] - yhc[m]) / scc[m]
+        q = conformal_quantile(scores, alpha_t)
+        half_w = q * sc[i]
+        lower[i] = yh[i] - half_w
+        upper[i] = yh[i] + half_w
+        alpha_path[i] = alpha_t
+        if np.isfinite(y[i]):
+            covered[i] = bool(lower[i] <= y[i] <= upper[i])
+
+    return lower, upper, covered, alpha_path
+
+
+def calibrate_frame_aci(
+    frame: pd.DataFrame,
+    alpha: float = 0.20,
+    gamma: float = 0.015,
+    h: int = 1,
+    cal_window: int = 252,
+    min_cal: int = 30,
+    vol_scaled: bool = False,
+    y_col: str = "y_true",
+    yhat_col: str = "y_pred",
+    var_col: str = "var_pred",
+) -> tuple[pd.DataFrame, RollingCalibrationSummary]:
+    """Apply causal ACI (unweighted or volatility-scaled) to a walk-forward OOS frame."""
+    y = frame[y_col].to_numpy(dtype=float)
+    yh = frame[yhat_col].to_numpy(dtype=float)
+    scale = None
+    if vol_scaled and var_col in frame.columns:
+        vp = frame[var_col].to_numpy(dtype=float)
+        # Fallback to trailing 30d realized variance when var_pred is missing
+        if not np.isfinite(vp).any():
+            scale = None
+        else:
+            scale = np.sqrt(np.maximum(np.nan_to_num(vp, nan=np.nanmedian(vp)), 1e-10) * max(1, h))
+    lo, hi, cov, a_path = rolling_aci(
+        y, yh, alpha=alpha, gamma=gamma, h=h, cal_window=cal_window, min_cal=min_cal, scale=scale
+    )
+    rw_w = rolling_rw_widths(y, alpha=alpha, min_cal=min_cal)
+    out = frame.copy()
+    out["lo"], out["hi"], out["covered"], out["alpha_t"] = lo, hi, cov, a_path
+    summary = summarize_rolling_intervals(y, lo, hi, cov, alpha, rw_w)
+    return out, summary

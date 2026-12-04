@@ -1,0 +1,30 @@
+model_id: spw_10y_diebold_li_1m
+family: DieboldLiForecaster
+asset: Polish SPW 10Y Yield
+horizon: 1m
+target_kind: curve_factor_level
+anchor_feature: bond_pl_10y
+feature_columns:
+- bond_pl_2y
+- bond_pl_5y
+- bond_pl_7y
+- bond_pl_10y
+calibration: Split-conformal / ACI on yield changes
+runtime_provider: CPUExecutionProvider
+onnx_inputs:
+- name: curve_yields
+  shape:
+  - null
+  - 4
+  type: tensor(float)
+onnx_outputs:
+- name: yield_pred
+  shape:
+  - null
+  - 1
+  type: tensor(float)
+- name: factors_h
+  shape:
+  - null
+  - 3
+  type: tensor(float)

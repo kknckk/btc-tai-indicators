@@ -1,0 +1,18 @@
+{
+  "model_id": "nbp_ordered_logit_3m",
+  "family": "OrderedForecaster (logit)",
+  "asset": "NBP Reference Rate",
+  "horizon": "3m",
+  "anchor_feature": "rate_now",
+  "n_parity_rows": 24,
+  "max_abs_diff": 3.1344368434105263e-07,
+  "max_rel_diff": 6.751016594912795e-08,
+  "onnx_size_kb": 2.12,
+  "fit_ms_cpu": 191.83,
+  "fit_ms_mps": null,
+  "py_infer_us_b1": 268.08,
+  "ort_infer_us_b1": 7.75,
+  "ort_infer_us_b256": 20.21,
+  "speedup_b1_x": 34.59,
+  "status": "PASSED"
+}

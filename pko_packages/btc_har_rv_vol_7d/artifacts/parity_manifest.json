@@ -1,0 +1,18 @@
+{
+  "model_id": "btc_har_rv_vol_7d",
+  "family": "HarRV (Corsi 2009)",
+  "asset": "BTC/USD Realized Variance",
+  "horizon": "7d",
+  "anchor_feature": null,
+  "n_parity_rows": 60,
+  "max_abs_diff": 6.680642172275653e-11,
+  "max_rel_diff": 6.632803786420414e-08,
+  "onnx_size_kb": 0.26,
+  "fit_ms_cpu": 1.66,
+  "fit_ms_mps": null,
+  "py_infer_us_b1": 294.27,
+  "ort_infer_us_b1": 3.71,
+  "ort_infer_us_b256": 8.12,
+  "speedup_b1_x": 79.36,
+  "status": "PASSED"
+}
